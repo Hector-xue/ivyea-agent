@@ -1,0 +1,4 @@
+Newsreader — Copyright 2020 The Newsreader Project Authors (https://github.com/productiontype/Newsreader)
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
+Subset and instanced (opsz=72, wght 300–600) for ivyea.com.

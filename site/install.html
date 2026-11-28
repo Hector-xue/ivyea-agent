@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Ivyea Agent · 安装指南</title>
 <meta name="description" content="Ivyea Agent 一键安装：Windows / macOS / Linux 三平台，自动装 pipx、拉 Release wheel，装完 ivyea onboard 即可对话。含固定版本、pipx 手动、离线内网部署、验证维护与故障排查。" />
+<link rel="stylesheet" href="kit/ivyea-kit.css?v=20261128">
 <style>
   :root{
     --bg:#f4f8f5; --line:rgba(12,40,26,.09); --line2:rgba(12,40,26,.15); --line3:rgba(12,40,26,.24);
@@ -155,27 +156,63 @@
     .flow{grid-template-columns:1fr}
   }
 </style>
+<style>
+/* ── Ivyea 全系列统一视觉（2026-11-28）：正文和交互不动，颜色换成常春藤绿，背景换成 Kit 等高线 ── */
+:root{--bg:#f7f8f3;--bg2:#eff2e8;--line:rgba(22,27,18,.10);--line2:rgba(22,27,18,.18);--line3:rgba(22,27,18,.26);
+  --text:#161b12;--text2:#454d3d;--text3:#7a8270;--green:#3d5a2a;--grad:linear-gradient(118deg,#263b19 0%,#3d5a2a 45%,#6f8f55 100%)}
+body{background:var(--ik-paper)!important;font-family:var(--ik-sans)!important;position:relative;isolation:isolate}
+#grid-canvas,#glow,.orb{display:none!important}
+.ik-hero-bg{position:absolute;top:0;left:0;right:0;height:min(100vh,980px);z-index:-1;pointer-events:none}
+.ik-hero-bg canvas{width:100%;height:100%}
+.ik-hero-bg::after{content:"";position:absolute;left:0;right:0;bottom:0;height:220px;background:linear-gradient(transparent,var(--ik-paper))}
+footer.ik-foot{position:relative;z-index:2;max-width:none;margin:72px 0 0;padding:clamp(72px,9vw,120px) 0 36px;border-top:1px solid var(--ik-line);display:block}
+h1,h2{font-weight:500}
+.term,.doc pre{background:rgba(252,253,250,.92)!important;border:1px solid var(--ik-line)!important;box-shadow:0 40px 80px -50px rgba(38,59,25,.45)!important;border-radius:var(--ik-r)!important}
+.term-bar{border-bottom-color:var(--ik-line)!important}
+.term-os-sep{background:var(--ik-line-2)!important}
+.term-bar .d{background:#dbe2d0!important}
+.term-bar .t,.term-os{color:var(--ik-ink-3)!important}
+.term-os:hover{color:var(--ik-ink)!important}
+.term-os.active{color:var(--ik-ivy)!important;background:var(--ik-mist)!important;border-color:transparent!important}
+.term-copy{color:var(--ik-ink-2)!important;background:var(--ik-white)!important;border-color:var(--ik-line)!important}
+.term-copy:hover{color:var(--ik-ivy)!important;border-color:var(--ik-sage)!important}
+.term-body,.doc pre{color:var(--ik-ink)!important}
+.tl .c{color:var(--ik-ink-3)!important}
+.tl .p,.tl .ok{color:var(--ik-ivy)!important}
+.tl .cmd{color:var(--ik-ink)!important}
+.tl .dim{color:var(--ik-ink-3)!important}
+.tl .warn{color:#8f5800!important}
+.term-steps{border-top-color:var(--ik-line)!important}
+.term-step{color:var(--ik-ink-3)!important}
+.doc code{background:var(--ik-mist)!important;color:var(--ik-ivy)!important}
+.doc pre code{background:none!important;color:inherit!important}
+.note{background:var(--ik-paper-2)!important;border-left-color:var(--ik-ivy)!important}
+thead th{background:var(--ik-paper-2)!important}
+h1.title{font-weight:500!important;letter-spacing:0!important}
+.doc code,.tl{overflow-wrap:anywhere}
+@media (max-width:640px){.doc pre{white-space:pre-wrap!important;overflow-wrap:anywhere}table{display:block;max-width:100%;overflow-x:auto}}
+</style>
 </head>
 <body>
 <div class="orb orb1"></div>
 
-<div class="topbar">
-  <a class="brand" href="index.html"><span class="mark">›_</span> Ivyea Agent</a>
-  <nav class="nav-links" id="navLinks">
-    <a href="index.html#features">能力</a>
-    <a href="install.html" class="active">安装</a>
-    <a href="docs.html">文档</a>
-    <a href="index.html#embed">嵌入 Ops</a>
-    <a href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noreferrer">GitHub</a>
-  </nav>
-  <div style="display:flex;align-items:center;gap:10px">
-    <a class="gh-btn" href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noreferrer">
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-      <span>GitHub</span>
-    </a>
-    <button class="menu-toggle" id="menuToggle" aria-label="menu">☰</button>
+<div class="ik-hero-bg" aria-hidden="true"><canvas class="ik-field" data-host="window" data-i="0.7" data-fx="0.72" data-fy="0.5"></canvas></div>
+<header class="ik-top">
+  <div class="ik-bar">
+    <a class="ik-brand" href="index.html"><img src="https://ivyea.com/brand/agent.png" alt="" width="28" height="28" style="border-radius:7px">Ivyea Agent</a>
+    <nav class="ik-nav" id="navLinks">
+      <a href="index.html#features"><span class="n">01</span>能力</a>
+      <a href="install.html" aria-current="page"><span class="n">02</span>安装</a>
+      <a href="docs.html"><span class="n">03</span>文档</a>
+      <a href="index.html#embed"><span class="n">04</span>嵌入 Ops</a>
+    </nav>
+    <div class="ik-act">
+      <a class="ik-gh" href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+      <a class="ik-btn sm" href="install.html">安装 <span class="arr">→</span></a>
+      <button class="ik-menu" id="menuToggle" type="button" aria-label="菜单" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 5h12M2 11h12"/></svg></button>
+    </div>
   </div>
-</div>
+</header>
 
 <div class="wrap">
   <div class="doc-grid">
@@ -428,19 +465,44 @@ ivyea self uninstall --remove-data --execute    # 卸载并删除 ~/.ivyea</code
   </div>
 </div>
 
-<footer>
-  <div class="foot">
-    <div class="foot-brand"><span class="mark">›_</span> Ivyea Agent</div>
-    <div class="foot-links">
-      <a href="index.html">首页</a>
-      <a href="docs.html">文档</a>
-      <a href="docs.html#deploy">服务器部署</a>
-      <a href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noreferrer">GitHub</a>
+<!--ik-foot:agent-->
+<footer class="ik-foot">
+  <div class="ik-wrap">
+    <div class="ik-foot-grid">
+      <div>
+        <a class="ik-brand" href="https://ivyea.com/?utm_source=agent&amp;utm_medium=footer"><img src="https://ivyea.com/logo.png?v=3" alt="" width="28" height="28" />Ivyea</a>
+        <p data-zh="把 AI 做成每天在用的产品。" data-en="AI-native products you open and use every day.">把 AI 做成每天在用的产品。</p>
+      </div>
+      <div>
+        <h4 data-zh="产品" data-en="Products">产品</h4>
+        <a href="https://ivyea.com/ops/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">IvyeaOps</a>
+        <a href="https://qianmian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="千面" data-en="Qianmian">千面</a>
+        <a href="https://agent.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" aria-current="page">Ivyea Agent</a>
+        <a href="https://translate.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Translate</a>
+        <a href="https://note.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Note</a>
+      </div>
+      <div>
+        <h4 data-zh="更多" data-en="More">更多</h4>
+        <a href="https://yujian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="余见" data-en="Yujian">余见</a>
+        <a href="https://wg.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="微光" data-en="Lumen">微光</a>
+        <a href="https://sayday.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="日日说" data-en="Sayday">日日说</a>
+        <a href="https://jobs.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Jobs</a>
+        <a href="https://amazon.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="运营沙盘" data-en="Seller Sandbox">运营沙盘</a>
+      </div>
+      <div>
+        <h4 data-zh="关于" data-en="About">关于</h4>
+        <a href="https://github.com/Hector-xue" target="_blank" rel="noopener">GitHub</a>
+        <a href="mailto:hi@ivyea.com">hi@ivyea.com</a>
+        <button type="button" class="copy" data-copy="xuexiaobao2024y" data-copy-silent><span data-zh="微信" data-en="WeChat">微信</span> xuexiaobao2024y</button>
+      </div>
     </div>
-    <div class="foot-note">© 2026 Ivyea · 开源 · 自托管</div>
+    <div class="ik-mark" aria-hidden="true">Ivyea</div>
+    <div class="ik-foot-bottom"><span>© 2026 Ivyea</span><span data-zh="用 AI 做，给每天用。" data-en="Built with AI, for daily use.">用 AI 做，给每天用。</span></div>
   </div>
 </footer>
+<!--/ik-foot-->
 
+<script src="kit/ivyea-kit.js?v=20261128"></script>
 <script>
 document.getElementById("menuToggle").onclick=()=>document.getElementById("navLinks").classList.toggle("open");
 document.querySelectorAll("#navLinks a").forEach(a=>a.onclick=()=>document.getElementById("navLinks").classList.remove("open"));
