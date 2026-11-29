@@ -69,8 +69,14 @@ kbd{padding:.1em .45em;border:1px solid var(--ik-line-2);border-bottom-width:2px
 .ik-top.hide{transform:translateY(-120%)}
 .ik-top .ik-bar{pointer-events:auto;margin:0 auto;width:min(calc(100% - 28px),1180px);height:56px;display:flex;align-items:center;gap:8px;
   padding:0 8px 0 18px;border-radius:999px;border:1px solid transparent;transition:background .35s,border-color .35s,box-shadow .35s,width .5s var(--ik-ease)}
-.ik-top.scrolled .ik-bar{background:rgba(252,253,250,.78);border-color:var(--ik-line);
-  box-shadow:0 18px 40px -26px rgba(38,59,25,.35);-webkit-backdrop-filter:saturate(1.4) blur(16px);backdrop-filter:saturate(1.4) blur(16px)}
+.ik-top.scrolled .ik-bar{background:rgba(252,253,250,.78);border-color:var(--ik-line);box-shadow:0 18px 40px -26px rgba(38,59,25,.35)}
+/* 毛玻璃放在伪元素上：直接加在 .ik-bar 上会让里面 position:fixed 的手机菜单以胶囊为参照，滚动后点菜单会挤进顶栏 */
+.ik-top .ik-bar{position:relative;isolation:isolate}
+.ik-top .ik-bar::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .35s;
+  -webkit-backdrop-filter:saturate(1.4) blur(16px);backdrop-filter:saturate(1.4) blur(16px)}
+.ik-top.scrolled .ik-bar::before{opacity:1}
+.ik-top.open{transform:none;transition:none}
+.ik-top.open .ik-bar::before{opacity:0}
 .ik-brand{display:inline-flex;align-items:center;gap:10px;font-weight:600;font-size:16px;white-space:nowrap}
 .ik-brand img{width:28px;height:28px}
 .ik-brand .sub{font-weight:450;color:var(--ik-ink-3);padding-left:10px;border-left:1px solid var(--ik-line-2)}
@@ -84,8 +90,13 @@ kbd{padding:.1em .45em;border:1px solid var(--ik-line-2);border-bottom-width:2px
 .ik-gh{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;color:var(--ik-ink-2)}
 .ik-gh:hover{background:rgba(61,90,42,.08);color:var(--ik-ink)}
 .ik-gh svg{width:18px;height:18px}
-.ik-menu{display:none;width:40px;height:40px;border-radius:50%;place-items:center}
-.ik-menu svg{width:18px;height:18px}
+.ik-menu{display:none;width:40px;height:40px;border-radius:50%;place-items:center;color:var(--ik-ink)}
+.ik-menu svg{width:18px;height:18px;grid-area:1/1}
+/* 菜单打开时图标变成 ×（Safari 不支持用 CSS 改 path，这里用两条伪元素画） */
+.ik-menu::before,.ik-menu::after{content:"";grid-area:1/1;width:16px;height:1.6px;border-radius:2px;background:currentColor;opacity:0;transition:opacity .2s,transform .3s var(--ik-ease)}
+.ik-top.open .ik-menu svg{opacity:0}
+.ik-top.open .ik-menu::before{opacity:1;transform:rotate(45deg)}
+.ik-top.open .ik-menu::after{opacity:1;transform:rotate(-45deg)}
 @media (max-width:900px){
   .ik-nav{position:fixed;inset:0;z-index:-1;flex-direction:column;justify-content:center;gap:6px;margin:0;background:rgba(247,248,243,.97);
     -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s}
