@@ -118,15 +118,21 @@ def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[boo
                        f"也不会产生待审批项；要真做就让用户把审批档位切到「审批放行」"
                        f"或「完全放行」。现在请先把方案给出来。")
     intent = {"op_type": kind, **(detail or {})}
+    always = intent.pop("ask_always", "")
+    if always:
+        intent["force_ask"] = always
     # 这一轮读过外部内容（网页、邮件、第三方数据）之后，放行档也不许无声地往外送东西：
     # 外部内容里夹带的指令最想做的就是这一步。
     if (getattr(ctx, "tainted", "") and kind in ("run_command", "run_python")
             and _EGRESS.search(str((detail or {}).get("command") or preview))):
         intent["force_ask"] = f"本轮读过外部内容（{ctx.tainted}），这条命令会联网，需要你确认"
+    # 没有沙箱的脚本是任意 Python，靠正则认"会不会联网"拦不住，读过外部内容就一律问
+    if getattr(ctx, "tainted", "") and kind == "run_script":
+        intent["force_ask"] = f"本轮读过外部内容（{ctx.tainted}），这段脚本没有沙箱，需要你确认"
     d = detail or {}
     if (getattr(ctx, "ops_bridge", None) and not intent.get("force_ask")
             and policy.touches_workbench(
-                str(d.get("command") or (preview if kind == "run_python" else "")),
+                str(d.get("command") or (preview if kind in ("run_python", "run_script") else "")),
                 [str(d.get("path") or ""), *[str(x) for x in d.get("paths") or []]])):
         intent["force_ask"] = "这一步会碰到工作台自己的配置、凭据或服务，需要你确认"
     decision = permission.request_intent(intent, preview, ctx.perm)
@@ -232,6 +238,9 @@ def _refuse_internal_url(url: str, ctx) -> str:
     except (OSError, UnicodeError):
         return ""                         # 解析不了就交给后面去报连接失败
     embedded = bool(getattr(ctx, "ops_bridge", None))
+    # 代理软件的 fake-ip 模式会把**所有**域名解析成 198.18.x.x，那不是内网
+    fake_ip = any(a.startswith(("198.18.", "198.19.")) for a in addrs)
+    private = ""
     for a in addrs:
         try:
             ip = ipaddress.ip_address(a)
@@ -242,6 +251,14 @@ def _refuse_internal_url(url: str, ctx) -> str:
             return "已拒绝：这是云主机的元数据地址。"
         if embedded and (ip.is_loopback or ip.is_unspecified):
             return "已拒绝：不能从对话里访问本机内部服务。要用工作台功能请走板块能力。"
+        if embedded and not fake_ip and not ip.is_global:
+            private = a
+    if private:
+        # 局域网里可能真有用户要看的页面，所以不是一律拒绝，而是让人点头
+        ok, msg = _gate(ctx, "web_fetch", f"访问内网地址 {host}（{private}）：\n{url[:300]}",
+                        {"url": url, "ask_always": "这是内网地址，对话里读到的内容可能诱导它去读内部服务，需要你确认"})
+        if not ok:
+            return f"没有访问：{host} 是内网地址（{private}）。{msg}"
     return ""
 
 
@@ -368,16 +385,39 @@ def _abs_url(base: str, u: str) -> str:
     return urljoin(base, (u or "").strip())
 
 
+def _public_only(request) -> None:
+    """配图的请求钩子（每一跳重定向都会过）：只许去公网。
+
+    这些地址来自搜索结果和网页自己的声明，没有任何一个是用户给的，所以不弹卡、直接放弃。
+    """
+    import ipaddress
+    import socket
+
+    import httpx
+    addrs = {ai[4][0].split("%")[0] for ai in socket.getaddrinfo(request.url.host, None)}
+    if any(a.startswith(("198.18.", "198.19.")) for a in addrs):
+        return                            # 代理软件的 fake-ip
+    for a in addrs:
+        ip = ipaddress.ip_address(a)
+        if not (getattr(ip, "ipv4_mapped", None) or ip).is_global:
+            raise httpx.RequestError(f"不抓内网地址：{a}", request=request)
+
+
+def _image_client():
+    import httpx
+    return httpx.Client(timeout=httpx.Timeout(**_NET_TIMEOUT), follow_redirects=True,
+                        event_hooks={"request": [_public_only]})
+
+
 def _stream_text(url: str, max_bytes: int = 200_000) -> tuple[str, str]:
     """读一个页面的开头，返回 (content-type, 文本)。抓不到就 ("", "")。
 
     只读开头：og:* 全在 `<head>` 里，为了一行 meta 把整篇文章拉下来纯属浪费。
     单独抽出来是为了可测 —— 上层的挑图逻辑不该为了测试去 mock httpx 的流。
     """
-    import httpx
     try:
-        with httpx.stream("GET", url, timeout=httpx.Timeout(**_NET_TIMEOUT), follow_redirects=True,
-                          headers={"User-Agent": "Mozilla/5.0 (compatible; ivyea-agent/0.2)"}) as r:
+        with _image_client() as c, c.stream(
+                "GET", url, headers={"User-Agent": "Mozilla/5.0 (compatible; ivyea-agent/0.2)"}) as r:
             if r.status_code >= 400:
                 return "", ""
             ctype = r.headers.get("content-type", "")
@@ -428,11 +468,9 @@ def _image_dims(url: str) -> tuple[int, int] | None:
     实测站点 logo 有 40KB 的、正经配图有 12KB 的。Pillow 的增量 Parser 拿到文件头
     就能报 size，所以只需要读开头几十 KB，不用整张下载。
     """
-    import httpx
     from PIL import ImageFile
     try:
-        with httpx.stream("GET", url, timeout=httpx.Timeout(**_NET_TIMEOUT), follow_redirects=True,
-                          headers={"User-Agent": "Mozilla/5.0"}) as r:
+        with _image_client() as c, c.stream("GET", url, headers={"User-Agent": "Mozilla/5.0"}) as r:
             if r.status_code >= 400:
                 return None
             if not r.headers.get("content-type", "").lower().startswith("image/"):

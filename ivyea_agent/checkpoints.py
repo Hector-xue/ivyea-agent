@@ -128,7 +128,8 @@ def plan(sid: str, turn: int) -> dict[str, Any]:
             p = Path(path)
             if rec.get("skipped"):
                 skipped.append({"path": path, "reason": rec["skipped"]})
-            elif last[path].get("after") and _sha(p) != last[path]["after"]:
+            # after 为空串 = agent 当时把它删了；这时文件又在了，就是之后有人重新建的
+            elif last[path].get("after") is not None and _sha(p) != last[path]["after"]:
                 conflicts.append({"path": path, "reason": "这之后又被改过"})
             else:
                 restore.append({"path": path, "action": "恢复" if rec.get("existed") else "删除"})
