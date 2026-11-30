@@ -19,7 +19,7 @@ _FILE = "model_health.json"
 #: 类别 → (判据, 说明, 下一步)。按顺序匹配，先具体后笼统。
 _KINDS: tuple[tuple[str, str, str, str], ...] = (
     ("model", r"not a valid model|model[_ ]not[_ ](found|exist)|no such model|unknown model|"
-              r"invalid model|model .{0,60}(does not exist|not exist)|模型不存在|不支持的模型|model_not_supported",
+              r"invalid model|supported (api )?model names|model .{0,60}(does not exist|not exist)|模型不存在|不支持的模型|model_not_supported",
      "模型名不对", "当前服务商没有这个模型名。到「连接中心 → AI 模型」从下拉里重新选，或换成模型所属的服务商。"),
     ("balance", r"\b402\b|insufficient[_ ]?(balance|quota|funds|credit)|余额不足|欠费|exceeded your current quota|credit balance",
      "余额不足", "到服务商控制台充值，或切到备用模型。"),

@@ -692,3 +692,9 @@ def test_keepalive_lines_let_the_stop_button_work():
     with pytest.raises(KeyboardInterrupt):
         agent_loop.run_turn_stream(Stuck(), at.ToolContext(), [{"role": "user", "content": "x"}], render=lambda s: None,
                                    narrate=lambda s: None, cancel_check=lambda: n.append(1) or len(n) > 5)
+
+
+def test_deepseek_wrong_model_name_is_classified():
+    from ivyea_agent import model_health
+    assert model_health.classify('HTTP 400: {"error":{"message":"The supported API model names are deepseek-flash, '
+                                 'but you passed no-such-model."}}')["kind"] == "model"
