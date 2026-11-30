@@ -110,12 +110,13 @@ def _bwrap(workspace: str) -> list[str]:
     for prefix in {sys.prefix, sys.base_prefix}:
         if prefix and not prefix.startswith("/usr") and os.path.isdir(prefix):
             cmd += ["--ro-bind", prefix, prefix]
+    from . import sandbox
     ws = str(workspace or "")
     if ws and os.path.isdir(ws) and _safe_workspace(ws):
-        cmd += ["--ro-bind", ws, "/work", "--chdir", "/work"]
-    else:
-        cmd += ["--chdir", "/tmp"]
-    return cmd
+        masks = sandbox.masks(Path(ws).resolve(), "/work")
+        if masks is not None:
+            return [*cmd, "--ro-bind", ws, "/work", *masks, "--chdir", "/work"]
+    return [*cmd, "--chdir", "/tmp"]
 
 
 def _safe_workspace(ws: str) -> bool:
@@ -225,7 +226,8 @@ def run(args: dict[str, Any], ctx: Any) -> str:
         limit = 120
     boxed = sandbox_available()
     if not boxed:
-        ok, msg = tools_general._gate(ctx, "run_script", "运行脚本（本机没有沙箱）：\n" + code[:1500])
+        ok, msg = tools_general._gate(ctx, "run_script", "运行脚本（本机没有沙箱）：\n" + code[:1500],
+                                        {"command": code})
         if not ok:
             return msg + "\n（本机没有 bubblewrap 沙箱，脚本需要审批。可以改用普通的逐次调用。）"
     workspace = str(getattr(ctx, "workspace", "") or "")

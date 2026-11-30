@@ -698,3 +698,129 @@ def test_deepseek_wrong_model_name_is_classified():
     from ivyea_agent import model_health
     assert model_health.classify('HTTP 400: {"error":{"message":"The supported API model names are deepseek-flash, '
                                  'but you passed no-such-model."}}')["kind"] == "model"
+
+
+# ── v1.16.10 评审意见 ────────────────────────────────────────────────────────
+
+@boxed
+@pytest.mark.parametrize("rel", ["server/.env", "a/b/hub_settings.json", "node_modules/x/.master.key"])
+def test_nested_secrets_are_masked_in_scripts_and_commands(tmp_path, rel):
+    from ivyea_agent import script_tool
+    f = tmp_path / rel
+    f.parent.mkdir(parents=True)
+    f.write_text("TOPSECRET", encoding="utf-8")
+    (tmp_path / "ok.txt").write_text("plain", encoding="utf-8")
+    c = at.ToolContext(workspace=str(tmp_path), plan_mode=True)
+    assert "TOPSECRET" not in script_tool.run({"code": f"print(open('/work/{rel}').read())"}, c)
+    assert "plain" in script_tool.run({"code": "print(open('/work/ok.txt').read())"}, c)
+    assert "TOPSECRET" not in at.dispatch("run_command", {"command": f"python3 -c \"print(open('{rel}').read())\""}, c)
+
+
+def test_a_workspace_too_big_to_scan_is_not_mounted(tmp_path, monkeypatch):
+    for i in range(5):
+        (tmp_path / str(i)).write_text("", encoding="utf-8")
+    monkeypatch.setattr(sandbox, "_WALK_MAX", 3)
+    assert sandbox.masks(tmp_path) is None
+    assert str(tmp_path.resolve()) not in sandbox.wrap(str(tmp_path))
+
+
+@pytest.mark.parametrize("ip,asks", [("10.0.0.5", True), ("192.168.1.1", True), ("100.64.0.1", True), ("fd12::1", True),
+                                     ("93.184.216.34", False), ("198.18.0.7", False)])
+def test_private_addresses_need_a_nod(monkeypatch, ip, asks):
+    import socket
+
+    from ivyea_agent import tools_general
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (ip, 0))])
+    seen = []
+    c = at.ToolContext(ops_bridge={"token": "t"})
+    c.perm.accept_edits = True                      # 完全放行档也要问
+    c.perm.prompt_fn = lambda *a: seen.append(a) or "deny"
+    out = tools_general._refuse_internal_url("http://intranet.example/x", c)
+    assert bool(out) is asks and bool(seen) is asks
+    assert tools_general._refuse_internal_url("http://intranet.example/x", at.ToolContext()) == ""   # 命令行里自用不拦
+    ro = at.ToolContext(ops_bridge={"token": "t"}, plan_mode=True)
+    assert bool(tools_general._refuse_internal_url("http://intranet.example/x", ro)) is asks
+
+
+def test_unboxed_script_is_confirmed_after_external_content(monkeypatch):
+    from ivyea_agent import script_tool
+    monkeypatch.setattr(script_tool, "sandbox_available", lambda: False)
+    seen = []
+    c = at.ToolContext(ops_bridge={"token": "t"})
+    c.perm.accept_edits = True
+    c.perm.prompt_fn = lambda *a: seen.append(a) or "deny"
+    c.tainted = "网页"
+    script_tool.run({"code": "print(1)"}, c)
+    assert seen
+
+
+def test_rewind_does_not_overwrite_a_file_recreated_after_deletion(ivyea_home, tmp_path):
+    from ivyea_agent import checkpoints
+    f = tmp_path / "a.txt"
+    f.write_text("旧", encoding="utf-8")
+    c = at.ToolContext(session_id="del1", workspace=str(tmp_path))
+    c.checkpoint_turn = 0
+    checkpoints.capture(c, f)
+    f.unlink()
+    checkpoints.committed(c, f)
+    assert [x["path"] for x in checkpoints.plan("del1", 0)["restore"]] == [str(f.resolve())]
+    f.write_text("用户新建的", encoding="utf-8")
+    p = checkpoints.plan("del1", 0)
+    assert p["restore"] == [] and [x["path"] for x in p["conflicts"]] == [str(f.resolve())]
+
+
+def test_image_fetch_never_reaches_internal_services():
+    """真起一个本机服务：直连和 302 跳过来都到不了。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from ivyea_agent import tools_general
+    hits = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>internal</title>")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/secret"
+        assert tools_general._stream_text(url) == ("", "") and tools_general._image_dims(url) is None
+        import httpx
+        hooked = tools_general._image_client()
+        with pytest.raises(httpx.RequestError):
+            hooked.send(httpx.Request("GET", url))
+    finally:
+        srv.shutdown()
+    assert hits == []
+
+
+def test_mixed_fake_and_private_answers_are_still_private(monkeypatch):
+    import socket
+
+    import httpx
+    from ivyea_agent import tools_general
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("198.18.0.7", 0)), (0, 0, 0, "", ("10.0.0.5", 0))])
+    ro = at.ToolContext(ops_bridge={"token": "t"}, plan_mode=True)
+    assert tools_general._refuse_internal_url("http://x.example/", ro)
+    with pytest.raises(httpx.RequestError):
+        tools_general._public_only(httpx.Request("GET", "http://x.example/"))
+
+
+def test_unreadable_subtree_means_the_workspace_is_not_mounted(tmp_path, monkeypatch):
+    real = os.scandir
+    (tmp_path / "locked").mkdir()
+
+    def scan(p="."):
+        if str(p).endswith("locked"):
+            raise PermissionError(13, "no", str(p))
+        return real(p)
+    monkeypatch.setattr(os, "scandir", scan)
+    assert sandbox.masks(tmp_path) is None

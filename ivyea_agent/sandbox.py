@@ -24,7 +24,7 @@ _ETC = ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.
         "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/ssl", "/etc/pki", "/etc/ca-certificates",
         "/etc/crypto-policies", "/etc/java", "/etc/mime.types")
 _ETC_NET = ("/etc/resolv.conf", "/etc/hosts", "/etc/services", "/etc/protocols")
-_WALK_MAX = 20000
+_WALK_MAX = 300_000
 
 #: 启动 bwrap 用的环境。必须是空的：bwrap 是沙箱里的 1 号进程，它的环境里面读得到。
 CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}
@@ -83,30 +83,34 @@ def workspace_ok(ws: str) -> bool:
                    for n in names for d in ("/etc", "/proc", "/sys", "/dev", "/run", "/boot"))
 
 
-def _masks(ws: Path) -> list[str]:
-    """工作目录里的凭据文件：盖成空文件。"""
+def masks(ws: Path, dst: str = "") -> "list[str] | None":
+    """工作目录（各级子目录）里的凭据文件：盖成空文件。dst：挂到沙箱里的哪个位置。
+
+    文件多到扫不完、或有子目录列不出来时返回 None = **别挂这个目录**。扫一半就挂上去，等于没盖。
+    """
     out, seen = [], 0
-    for root, dirs, files in os.walk(ws):
-        dirs[:] = [d for d in dirs if d not in ("node_modules", ".venv", "venv", "__pycache__")]
-        for f in files:
-            seen += 1
-            p = os.path.join(root, f)
-            if policy.is_secret_path(p) and not os.path.islink(p):
-                out += ["--ro-bind", "/dev/null", p]
+    errors: list[OSError] = []           # 列不出来的子目录里照样可能有能直接打开的凭据
+    for root, _, files in os.walk(ws, onerror=errors.append):
+        seen += len(files)
         if seen > _WALK_MAX:
-            break
-    return out
+            return None
+        for f in files:
+            p = os.path.join(root, f)
+            # 先按文件名粗筛：完整判断要 resolve，几十万个文件逐个做太慢
+            if policy.maybe_secret_name(f) and policy.is_secret_path(p) and not os.path.islink(p):
+                out += ["--ro-bind", "/dev/null", os.path.join(dst, os.path.relpath(p, ws)) if dst else p]
+    return None if errors else out
 
 
 def wrap(workspace: str, *, writable: bool = False, network: bool = False, at: str = "") -> list[str]:
     """返回放在命令前面的前缀。workspace 不合适时不挂，工作目录落在 /tmp。"""
     cmd = base_args(network=network)
-    if workspace_ok(workspace):
+    hidden = masks(Path(workspace).resolve(), at) if workspace_ok(workspace) else None
+    if hidden is not None:
         src = str(Path(workspace).resolve())
         dst = at or src
         cmd += ["--bind" if writable else "--ro-bind", src, dst]
-        if not at:
-            cmd += _masks(Path(src))
+        cmd += hidden
         if writable and os.path.isdir(os.path.join(src, ".git", "hooks")):
             # 钩子会在**沙箱外**被 git 执行，所以不许在里面改
             cmd += ["--ro-bind", os.path.join(src, ".git", "hooks"), os.path.join(dst, ".git", "hooks")]

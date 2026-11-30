@@ -191,6 +191,14 @@ _SECRET_PATHS = (
 )
 
 
+_SECRET_NAME = re.compile("|".join(sorted({fnmatch.translate(t.rsplit("/", 1)[-1].lower()) for t in _SECRET_PATHS})))
+
+
+def maybe_secret_name(name: str) -> bool:
+    """只看文件名的粗筛：不像的一定不是凭据。"""
+    return bool(_SECRET_NAME.match(name.lower()))
+
+
 def is_secret_path(path: str | Path) -> bool:
     try:
         p = Path(_plain_name(str(path))).expanduser()
