@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import __version__, ask as _ask_mod, config, ui
+from . import __version__, ask as _ask_mod, config, guard_level, ui
 # chat 展示层 helper 已拆到 chat_ui.py；re-export 保持 cli.X 引用与既有测试兼容。
 from .chat_ui import _is_amazon_domain, _looks_like_code_task, _LiveSpinner, _ReasoningPrinter, _StreamPrinter
 
@@ -1900,7 +1900,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     profile_context = profiles.context_text(profiles.resolve(asin=getattr(args, "asin", "") or ""), label=profile_key)
 
     def _sys_msg() -> dict:
-        content = agent_loop.SYSTEM_PROMPT + agent_loop.runtime_context_note()
+        content = (guard_level.system_prompt(agent_loop.SYSTEM_PROMPT, guard_level.apply(ctx))
+                   + agent_loop.runtime_context_note())
         if ctx.plan_mode:
             content += agent_loop.PLAN_NOTE
         if ctx.goal_mode:

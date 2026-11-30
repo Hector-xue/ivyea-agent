@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import (budget as budget_mod, config, context, evidence_ledger, goal_mode as goal_mod,
-               goal_store, knowledge, loop_guard, panels, plan_store, progress_reporting,
+               goal_store, hooks, knowledge, loop_guard, panels, plan_store, progress_reporting,
                stream_json, task_scope, thinking, traces, transcript, ui)
 from .agent_tools import (PARALLEL_SAFE, READONLY_TOOLS, TOOL_SCHEMAS, ToolContext,
                           ToolResult, dispatch_result)
@@ -1262,6 +1262,8 @@ def _maybe_compact(messages: list, provider, step_idx: int, narrate: Callable[[s
                 "调到 system 提示词之上（config set compact_at_tokens <n>）。",
             ))
         return
+    if hooks.enabled():
+        hooks.fire("pre_compact", {"session_id": getattr(ctx, "session_id", ""), "tokens": est})
     new, summary, usage = context.compact(messages, provider,
                                           extra_note=_plan_note(ctx) if ctx is not None else "",
                                           return_usage=True)
@@ -1281,7 +1283,9 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
     _adopt_task_plan(ctx)
     _inject_plan_note(ctx, messages)
     thinking.apply_to(provider, ctx)
-    tool_schemas = TOOL_SCHEMAS if tools is None else tools
+    # 拷一份再挂：tool_search 会往里加工具，不能加到全局那张表上
+    tool_schemas = list(TOOL_SCHEMAS if tools is None else tools)
+    ctx.live_tools = tool_schemas
     max_steps = _turn_max_steps(ctx, max_steps)
     turn_budget = budget_mod.from_settings(max_steps)
     status = TurnStatus(max_steps=max_steps, budget=turn_budget,
@@ -1299,6 +1303,8 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
             # 最后一格：跑完这一步就没了，且预算还没用完 —— 记成撞天花板，
             # 免得收尾文案把它说成"步数上限"并给出一条没用的建议。
             turn_budget.mark_ceiling()
+        if (getattr(ctx, "cancel_check", None) or (lambda: False))():
+            raise KeyboardInterrupt
         _maybe_compact(messages, provider, step_idx, narrate, ctx, status)
         status.before_model_step(step_idx, narrate)
         msg = provider.chat(messages, tools=tool_schemas)
@@ -1307,6 +1313,8 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
         if not tool_calls:
             content = msg.get("content", "") or ""
             messages.append({"role": "assistant", "content": content})
+            if _drain_background(ctx, messages, narrate, guard, wait=True):
+                continue
             fb = _verify_gate_feedback(ctx, status, narrate)
             if fb is None:
                 fb = _progress_gate_feedback(ctx, narrate)
@@ -1335,6 +1343,27 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
 #: 是同一种东西（都是他的指令），只是到得晚一点 —— 所以它是一条真实的 user 消息，
 #: 加个前缀只为让模型知道"这是插进来的，把它并进手上的任务，别从头再来一遍"。
 INJECT_PREFIX = "[用户追加指令]"
+
+
+def _drain_background(ctx: ToolContext, messages: list, narrate: Callable[[str], None],
+                      guard=None, *, wait: bool = False) -> bool:
+    """把跑完的后台子 agent / 后台命令送回主线。wait=True：主线要收尾，先等没回来的。"""
+    from . import bg_agents, tools_general
+    session = getattr(ctx, "session_id", "") or ""
+    if wait and bg_agents.running(session):
+        narrate(ui.message("info", "等后台子 agent 回来…"))
+        bg_agents.wait_any(session, getattr(ctx, "cancel_check", None) or (lambda: False))
+    notes = bg_agents.collect(session)
+    if not wait:
+        notes += tools_general.finished_background(ctx)
+    if not notes:
+        return False
+    messages.append({"role": "user", "content": transcript.gate_text(
+        transcript.BACKGROUND_DONE, "\n" + "\n\n".join(notes)
+        + "\n\n（这是系统通知，不是用户说的话。把结论并进手上的任务继续。）")})
+    if guard is not None:
+        guard.note_new_instruction()
+    return True
 
 
 def _drain_injections(messages: list, inject_check: Callable[[], list] | None,
@@ -1412,7 +1441,9 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
     _adopt_task_plan(ctx)
     _inject_plan_note(ctx, messages)
     thinking.apply_to(provider, ctx)
-    tool_schemas = TOOL_SCHEMAS if tools is None else tools
+    # 拷一份再挂：tool_search 会往里加工具，不能加到全局那张表上
+    tool_schemas = list(TOOL_SCHEMAS if tools is None else tools)
+    ctx.live_tools = tool_schemas
     render = render or (lambda s: print(s, end="", flush=True))
     render_reasoning = render_reasoning or (lambda s: None)
     cancel_check = cancel_check or (lambda: False)
@@ -1459,6 +1490,7 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
     _ceiling = _goal_ceiling(ctx, max_steps)
     for step_idx in range(_ceiling):
         _drain_injections(messages, inject_check, on_inject, narrate, guard)
+        _drain_background(ctx, messages, narrate, guard)
         if turn_budget.exhausted() and not _goal_renew_budget(ctx, status, turn_budget,
                                                               narrate, emit):
             break
@@ -1507,6 +1539,9 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
             content = final.get("content", "") or ""
             messages.append({"role": "assistant", "content": content})
             gate = ""
+            if _drain_background(ctx, messages, narrate, guard, wait=True):
+                superseded_by = "background"
+                continue
             fb = _verify_gate_feedback(ctx, status, narrate)
             if fb is not None:
                 gate = "verify"

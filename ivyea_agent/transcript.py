@@ -28,6 +28,7 @@ PROGRESS_GATE = "[汇报门禁]"            # progress_reporting.completion_feed
 CRITIQUE_GATE = "[收尾自查]"            # agent_loop._critique_gate_feedback
 GOAL_GATE = "[目标验收]"                # agent_loop._goal_gate_feedback（目标模式）
 VERIFY_GATE = "⚠ 完成前自验证发现问题"   # verify.gate 的反馈首行
+BACKGROUND_DONE = "[后台任务完成]"       # agent_loop._drain_background
 COMPACT_SUMMARY = "[此前对话摘要，请据此继续]"   # context.compact 压缩后的摘要
 
 _USER_MARKERS: tuple[str, ...] = (
@@ -37,6 +38,7 @@ _USER_MARKERS: tuple[str, ...] = (
     CRITIQUE_GATE,
     GOAL_GATE,
     VERIFY_GATE,
+    BACKGROUND_DONE,
     COMPACT_SUMMARY,
 )
 

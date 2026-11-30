@@ -16,10 +16,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import (
-    __version__, ads_evidence, agent_loop, model_health, ops_bridge, ask as ask_mod, code_agent, config, context,
+    __version__, ads_evidence, agent_loop, guard_level, model_health, ops_bridge, tool_deferral, ask as ask_mod, code_agent, config, context,
     knowledge, knowledge_evidence,
     knowledge_governance, knowledge_quality, knowledge_sync, live_turn, memory, memory_reflect,
-    memory_store, models,
+    memory_store, models, structured,
     progress_reporting, retrieval, routing, security, self_manage, sessions, skills, stream_json,
     task_runner, task_scope, traces, transcript, turn_inbox, workspace,
 )
@@ -1683,6 +1683,7 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
     if isinstance(payload.get("ops_context"), dict):
         ctx.ops_context = dict(payload.get("ops_context") or {})
     ctx.session_id = _checked_session_id(payload.get("session_id"))
+    ctx.turn_model = str(model_cfg.get("model") or "")
     ctx.turn_id = str(payload.get("turn_id") or "")
     if payload.get("workspace"):
         ctx.workspace_declared = str(payload.get("workspace") or "")
@@ -1709,7 +1710,7 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
         # 好好的同一个能力，网页端从来没生效过。
         ctx.provider = provider
         text = agent_loop.run_turn(provider, ctx, messages, max_steps=(_int(payload.get("max_steps"), 0) or None),
-                                   narrate=narrate, tools=_tools_for(payload))
+                                   narrate=narrate, tools=_tools_for(payload, session_id=ctx.session_id))
     except LLMError as exc:
         failure = _model_failure(model_cfg, exc)
         if payload.get("persist", True):
@@ -1742,6 +1743,8 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
         # 老前端读不到这个键也不会有任何变化。
         "goal": dict(getattr(ctx, "goal_state", {}) or {}),
     }
+    if isinstance(payload.get("response_schema"), dict):
+        result["structured"] = structured.coerce(text, payload["response_schema"], provider)
     if ctx.vision_tier:
         result["vision_tier"] = dict(ctx.vision_tier)
     if ctx.memory_recall:
@@ -1846,6 +1849,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
     if isinstance(payload.get("ops_context"), dict):
         ctx.ops_context = dict(payload.get("ops_context") or {})
     ctx.session_id = _checked_session_id(payload.get("session_id"))
+    ctx.turn_model = str(model_cfg.get("model") or "")
     ctx.turn_id = str(payload.get("turn_id") or "")
     # 调用方显式给了工作区 = 一条边界，范围锁定只能在里面收窄，不能往上放宽。
     if payload.get("workspace"):
@@ -1930,7 +1934,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
     # 等收尾再说就晚了 —— 那时候用户已经在等回答，看不看进度条都无所谓了。
     # 组工具清单可能要连 MCP（外部进程/网络），是准备阶段里最容易卡住的一步
     stage("tools", "准备可用工具")
-    turn_tools = _tools_for(payload, route)
+    turn_tools = _tools_for(payload, route, ctx.session_id)
     send("context", context.snapshot(messages, turn_tools, model_cfg.get("model", "")))
 
     # 自动技能匹配：serve 一直只注入知识证据、不选技能（CLI 会）。开了 auto_skill
@@ -2214,6 +2218,8 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
         # 真实位置 —— 下一轮就是从这里起步的。
         "context": context.snapshot(messages, turn_tools, model_cfg.get("model", "")),
     }
+    if isinstance(payload.get("response_schema"), dict):
+        data["structured"] = structured.coerce(str(out.get("text") or ""), payload["response_schema"], provider)
     if ctx.vision_tier:
         data["vision_tier"] = dict(ctx.vision_tier)
     # 这一轮的时刻表。前端拿它画"结束于 09:49 · 用时 3 分 12 秒" —— 时间必须是
@@ -3591,7 +3597,8 @@ def _wants_domain_context(said: str, ctx: Any = None) -> bool:
     return _is_amazon_domain(said) or not _looks_like_code_task(said)
 
 
-def _tools_for(payload: dict[str, Any], route: "routing.Route | None" = None) -> list | None:
+def _tools_for(payload: dict[str, Any], route: "routing.Route | None" = None,
+               session_id: str = "") -> list | None:
     """工具集：use_tools=false → 不挂任何工具（纯文本生成，模型不会绕去查工具，
     也不会在正文里夹带工具叙述）；默认 None = 全量 TOOL_SCHEMAS。
     IvyeaOps 把 agent 当文本引擎用（报告合成/JSON 抽取）时传 false。
@@ -3601,12 +3608,16 @@ def _tools_for(payload: dict[str, Any], route: "routing.Route | None" = None) ->
     缺能力赔的是整件事做不成。"""
     if payload.get("use_tools") is False:
         return []
+    embedded = isinstance(payload.get("ops_bridge"), dict) and bool(payload["ops_bridge"].get("token"))
     if route is not None and route.is_chat:
         return []
-    if route is not None and route.is_quick:
+    if route is not None and route.is_quick and not embedded:
         # 知识型提问：只挂只读检索那一小撮。省下的不是零头 —— 实测全量工具
         # schema 占单轮上下文的 65%（8539 / 13170 token），而且每一步都重发。
         return routing.quick_tool_schemas()
+    if tool_deferral.enabled(embedded):
+        from .agent_tools import TOOL_SCHEMAS
+        return tool_deferral.initial(TOOL_SCHEMAS, session_id)
     return None
 
 
@@ -3729,7 +3740,9 @@ def _record_turn_memory(payload: dict[str, Any], ctx: ToolContext,
 
 def _chat_messages(message: str, payload: dict[str, Any], ctx: ToolContext,
                    route: "routing.Route | None" = None) -> tuple[list[dict[str, Any]], float | None, int]:
-    system = agent_loop.SYSTEM_PROMPT + agent_loop.runtime_context_note()
+    # chat / quick / board 路线本来就关了汇报闭环，这里只处理 work 路线
+    lvl = guard_level.apply(ctx, str(getattr(ctx, "turn_model", "") or ""))
+    system = guard_level.system_prompt(agent_loop.SYSTEM_PROMPT, lvl) + agent_loop.runtime_context_note()
     # 记忆注入。**位置刻意排在最前**：后面的审批档位、板块工具桥、Skill 都是
     # 祈使句，谁离结尾近谁的约束力强，记忆是背景资料，不该把它们挤开。
     #
@@ -3878,6 +3891,8 @@ def _chat_messages(message: str, payload: dict[str, Any], ctx: ToolContext,
         except Exception:  # noqa: BLE001 —— 召回失败就当没召回，绝不能拖垮这一轮
             pass
     user_content += _attachments_note(payload)
+    if isinstance(payload.get("response_schema"), dict):
+        user_content += structured.instruction(payload["response_schema"])
     if payload.get("persist", True):
         user_content += agent_loop.turn_context_note(ctx.ops_context if ctx.ops_bridge else None)
     # 本轮起点：这之前都是历史，这之后（含这条 user 和后续工具/回答）才是本轮新增。

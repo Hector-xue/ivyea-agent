@@ -3,12 +3,13 @@
 把 agent 内部统一的 OpenAI 格式消息/工具翻译成 Anthropic Messages API 的内容块协议，
 再把 Anthropic 响应翻译回统一格式（content/tool_calls/usage）。支持流式与 prompt caching。
 
-模型 ID 用裸串：claude-opus-4-8（默认/最强）、claude-sonnet-4-6、claude-haiku-4-5。
+模型 ID 用裸串：claude-opus-5-5（默认）、claude-sonnet-5-5、claude-haiku-5-5。
 价格见 pricing.py。需 ANTHROPIC_API_KEY（或自有兼容网关 base_url）。
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
 from .base import LLMError, LLMProvider
@@ -17,6 +18,51 @@ _DEFAULT_MAX_TOKENS = 8192
 # Claude 订阅版 OAuth token 打 messages API 的已知硬要求：system 首块须是 Claude Code 身份，否则 401/403。
 _CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
 _THINK_BUDGET = {"low": 4096, "medium": 8192, "high": 16384}   # 思考旋钮 → extended thinking token 预算
+
+
+#: 4.6 起用 adaptive + effort；4.7 起再发 budget_tokens 会直接 400。
+_ADAPTIVE_RE = re.compile(
+    r"claude-(?:opus|sonnet)-4[-.](?:[6-9]|\d{2})(?!\d)|claude-(?:opus|sonnet|haiku|fable|mythos)-[5-9]", re.I)
+
+
+def uses_adaptive(model: str) -> bool:
+    return bool(_ADAPTIVE_RE.search(model or ""))
+
+
+def max_tokens_for(model: str) -> int:
+    """写死 8192 会把长报告拦腰截断。流式下放宽到 32K（这些型号的上限都在 64K 以上）。"""
+    return 32000 if uses_adaptive(model) else _DEFAULT_MAX_TOKENS
+
+
+def thinking_params(model: str, effort: str) -> dict:
+    """思考旋钮 → 请求参数。adaptive 型号没有统一的"关"
+    （5.5 上发 disabled 直接 400），off 就不传 thinking、只把力度降到最低。"""
+    if not uses_adaptive(model):
+        return _thinking_kw(effort, _DEFAULT_MAX_TOKENS)
+    level = {"off": "low", "low": "low", "medium": "medium", "high": "high"}.get(effort or "")
+    if not level:
+        return {}                         # auto = 用模型自己的默认，一个参数都不传
+    out: dict = {"output_config": {"effort": level}}
+    if effort != "off":
+        out["thinking"] = {"type": "adaptive", "display": "summarized"}
+    return out
+
+
+def mark_cache(messages: list[dict]) -> list[dict]:
+    """在最后一条消息末尾打一个缓存断点：下一步只需为新增的部分付全价。
+
+    只改拷贝，不动传进来的历史 —— 断点每步都在往后移，写进历史会越积越多（上限 4 个）。
+    """
+    if not messages:
+        return messages
+    last = messages[-1]
+    content = last.get("content")
+    if not isinstance(content, list) or not content or not isinstance(content[-1], dict):
+        return messages
+    if content[-1].get("type") in ("thinking", "redacted_thinking"):
+        return messages
+    marked = [*content[:-1], {**content[-1], "cache_control": {"type": "ephemeral"}}]
+    return [*messages[:-1], {**last, "content": marked}]
 
 
 def _thinking_kw(effort: str, base_max_tokens: int) -> dict:
@@ -151,7 +197,7 @@ class AnthropicProvider(LLMProvider):
     name = "anthropic"
 
     def __init__(self, api_key: str, model: str, base_url: str = "", oauth: bool = False):
-        super().__init__(api_key, model or "claude-opus-4-8")
+        super().__init__(api_key, model or "claude-opus-5-5")
         self.base_url = (base_url or "").rstrip("/")
         self.oauth = oauth          # True=订阅版 OAuth：走 Bearer + oauth beta 头 + Claude Code 身份
         self._client = None
@@ -205,9 +251,9 @@ class AnthropicProvider(LLMProvider):
 
     def chat(self, messages, tools=None, temperature=0.3, timeout=120.0):
         system, msgs = _split_messages(messages, self._thinking_cache)
-        kw: dict[str, Any] = {"model": self.model, "max_tokens": _DEFAULT_MAX_TOKENS,
-                              "system": self._system(system), "messages": msgs}
-        kw.update(_thinking_kw(self.reasoning_effort, _DEFAULT_MAX_TOKENS))   # 思考深度旋钮
+        kw: dict[str, Any] = {"model": self.model, "max_tokens": min(16000, max_tokens_for(self.model)),
+                              "system": self._system(system), "messages": mark_cache(msgs)}
+        kw.update(thinking_params(self.model, self.reasoning_effort))   # 思考深度旋钮
         at = _tools_to_anthropic(tools)
         if at:
             kw["tools"] = at
@@ -221,9 +267,9 @@ class AnthropicProvider(LLMProvider):
 
     def stream_chat(self, messages, tools=None, temperature=0.3, timeout=120.0):
         system, msgs = _split_messages(messages, self._thinking_cache)
-        kw: dict[str, Any] = {"model": self.model, "max_tokens": _DEFAULT_MAX_TOKENS,
-                              "system": self._system(system), "messages": msgs}
-        kw.update(_thinking_kw(self.reasoning_effort, _DEFAULT_MAX_TOKENS))   # 思考深度旋钮
+        kw: dict[str, Any] = {"model": self.model, "max_tokens": max_tokens_for(self.model),
+                              "system": self._system(system), "messages": mark_cache(msgs)}
+        kw.update(thinking_params(self.model, self.reasoning_effort))   # 思考深度旋钮
         at = _tools_to_anthropic(tools)
         if at:
             kw["tools"] = at

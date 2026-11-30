@@ -51,6 +51,8 @@ class Role:
     tools: tuple[str, ...] = ()
     max_steps: int = DEFAULT_MAX_STEPS
     source: str = "builtin"
+    #: 指定模型（服务商:模型名）。空 = 跟主线一致。
+    model: str = ""
 
 
 _COMMON_TAIL = ("\n你不能写文件、不能执行命令、不能改广告，也不要再派子 agent。"
@@ -151,7 +153,8 @@ def _parse_agent_file(path: Path) -> Role | None:
         steps = DEFAULT_MAX_STEPS
     tools = tuple(str(t).strip() for t in (fm.get("tools") or []) if str(t).strip())
     return Role(name=name, description=str(fm.get("description") or "").strip() or f"自定义角色 {name}",
-                system=body.strip(), tools=tools, max_steps=max(1, steps), source="user")
+                system=body.strip(), tools=tools, max_steps=max(1, steps), source="user",
+                model=str(fm.get("model") or "").strip())
 
 
 def user_roles() -> dict[str, Role]:

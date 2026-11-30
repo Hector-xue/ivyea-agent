@@ -81,6 +81,11 @@ def _require_read(ctx, paths) -> str:
             f"请先 read_file 看真实内容、确认 old 唯一匹配，再重试本次编辑。")
 
 
+#: 能把数据送出这台机器的命令。
+_EGRESS = re.compile(r"\b(curl|wget|nc|ncat|netcat|scp|sftp|rsync|ssh|ftp|telnet|socat|git\s+push|"
+                     r"npm\s+publish|twine|gh\s|aws\s|lark-cli)\b|/dev/tcp/|https?://", re.I)
+
+
 def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[bool, str]:
     """写/执行前门控：计划模式拒绝；否则人工审批。返回 (放行?, 拒绝消息)。
     detail：给 policy 档无人值守判定用的结构化信息（command/path），并入 intent。"""
@@ -93,7 +98,13 @@ def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[boo
         return False, (f"计划模式（只读）：不执行 {kind}。这是**档位**限制，不是出错，"
                        f"也不会产生待审批项；要真做就让用户把审批档位切到「审批放行」"
                        f"或「完全放行」。现在请先把方案给出来。")
-    decision = permission.request_intent({"op_type": kind, **(detail or {})}, preview, ctx.perm)
+    intent = {"op_type": kind, **(detail or {})}
+    # 这一轮读过外部内容（网页、邮件、第三方数据）之后，放行档也不许无声地往外送东西：
+    # 外部内容里夹带的指令最想做的就是这一步。
+    if (getattr(ctx, "tainted", "") and kind in ("run_command", "run_python")
+            and _EGRESS.search(str((detail or {}).get("command") or preview))):
+        intent["force_ask"] = f"本轮读过外部内容（{ctx.tainted}），这条命令会联网，需要你确认"
+    decision = permission.request_intent(intent, preview, ctx.perm)
     if decision == permission.APPROVE:
         return True, ""
     if decision == permission.ABORT:
@@ -112,7 +123,11 @@ def t_read_file(args: dict, ctx) -> str:
     if p.is_dir():
         return f"{p} 是目录，请用 list_dir。"
     try:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        from . import doc_reader
+        if p.suffix.lower() in doc_reader.SUFFIXES:
+            text = doc_reader.extract(p)
+        else:
+            text = p.read_text(encoding="utf-8", errors="replace")
     except Exception as e:  # noqa: BLE001
         return f"读取失败：{e}"
     try:
@@ -1159,7 +1174,7 @@ def _run(cmd, args, ctx, kind: str, preview: str, *, auto_ok: bool = False,
     # 命令一开始就写出来的那个文件。宁可多扫一个也别漏。
     started = time.time() - 1.0
     try:
-        proc = subprocess.run(cmd, cwd=workdir, timeout=timeout,
+        proc = subprocess.run(cmd, cwd=workdir, timeout=timeout, env=config.child_env(),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace",
                               preexec_fn=_make_preexec(timeout))
@@ -1192,6 +1207,20 @@ _BG_PROCS: dict = {}   # bash_id -> {proc, logpath, cmd, read_pos, started}
 _BG_SEQ = [0]
 
 
+def finished_background(ctx) -> list[str]:
+    """刚结束、还没通知过主线的后台命令。有了它模型不用反复 bash_output 空轮询。"""
+    out = []
+    for bid, rec in list(_BG_PROCS.items()):
+        if rec.get("notified") or rec.get("session") != (getattr(ctx, "session_id", "") or ""):
+            continue
+        code = rec["proc"].poll()
+        if code is None:
+            continue
+        rec["notified"] = True
+        out.append(f"后台命令 {bid} 已结束（退出码 {code}）：{str(rec.get('cmd'))[:160]}。用 bash_output 看输出。")
+    return out
+
+
 def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
                     detail: dict | None = None) -> str:
     """在后台起进程，立即返回 bash_id；输出写临时日志，供 bash_output 轮询。"""
@@ -1205,7 +1234,7 @@ def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
     bash_id = f"bg-{_BG_SEQ[0]}"
     logf = tempfile.NamedTemporaryFile(prefix=f"ivyea-{bash_id}-", suffix=".log", delete=False)
     try:
-        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT, env=config.child_env(),
                                 text=True, encoding="utf-8", errors="replace",
                                 preexec_fn=_make_preexec(0) if os.name != "nt" else None)
     except Exception as e:  # noqa: BLE001
@@ -1213,7 +1242,7 @@ def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
         return f"后台启动失败：{e}"
     logf.close()
     _BG_PROCS[bash_id] = {"proc": proc, "logpath": logf.name,
-                          "cmd": (args.get("command") or "")[:200], "read_pos": 0}
+                          "cmd": (args.get("command") or "")[:200], "read_pos": 0, "session": getattr(ctx, "session_id", "") or ""}
     return (f"已在后台启动：bash_id={bash_id}（pid {proc.pid}）。"
             f"用 bash_output(bash_id=\"{bash_id}\") 查看输出/状态，kill_bash 终止。")
 
@@ -1284,6 +1313,8 @@ def t_run_command(args: dict, ctx) -> str:
     import os as _os
     shell = ["cmd", "/c", command] if _os.name == "nt" else ["bash", "-lc", command]
     auto_ok = policy.is_readonly_command(command, str(_ws_root(ctx)))   # 只读命令自动放行，省去逐次审批
+    if auto_ok and getattr(ctx, "rule_ask", False):
+        auto_ok = False                      # 用户用规则写明了"这条要问我"
     preview = "运行命令：" + _truncate(command, 400)
     if args.get("run_in_background"):   # 长任务(dev server/watch/构建)：后台非阻塞，返回 bash_id
         return _run_background(shell, args, ctx, preview, auto_ok=auto_ok, detail={"command": command})
@@ -1299,7 +1330,7 @@ def t_todo_write(args: dict, ctx) -> str:
             st = t.get("status", "pending")
             clean.append({"content": str(t["content"]),
                           "status": st if st in progress_reporting.TODO_STATUSES else "pending"})
-    if len(clean) > 1:
+    if len(clean) > 1 and not getattr(ctx, "progress_reporting_disabled", False):
         ctx.progress_required = True
     problem = progress_reporting.validate_todo_update(ctx, clean)
     if problem:
@@ -1554,7 +1585,7 @@ def _fn(name, desc, props, required=()):
 
 
 GENERAL_TOOL_SCHEMAS = [
-    _fn("read_file", "读取本地文本文件内容（只读，自动放行）。返回带行号（行号\\t内容，仅供定位/引用，"
+    _fn("read_file", "读取本地文件内容（只读，自动放行），docx/xlsx/pptx/pdf 会自动转成文本。返回带行号（行号\\t内容，仅供定位/引用，"
         "edit_file 的 old 用真实内容不要带行号）。大文件用 offset/limit 读行区间，别用 run_command 分段读。",
         {"path": {"type": "string", "description": "文件路径，支持 ~"},
          "offset": {"type": "integer", "description": "起始行号（从 1 开始）；读大文件某段时填"},

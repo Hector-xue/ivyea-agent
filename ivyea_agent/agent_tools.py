@@ -6,14 +6,12 @@
 from __future__ import annotations
 
 import json
-import socket
+import os
 import traceback
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from . import config as config_mod, script_tool, tool_deferral
 from . import account_diagnosis, action_queue, actions as act_mod, competitor_audit, executor, guardrails, hooks, image_audit, knowledge, listing_audit, memory, memory_core, memory_store, ocr, offer_audit, ops_bridge, permission, patrol as patrol_mod, profiles, review_audit, skills, tools_general
 from .rule_engine import RuleEngineError
 
@@ -49,6 +47,9 @@ class ToolContext:
     cancel_check: Any = None
     ops_unattended: bool = False                               # 定时任务：没人在场
     ops_readonly: bool = False                                 # 子 agent / 脚本：板块能力只许读
+    turn_model: str = ""                                       # 这一轮实际用的模型名
+    tainted: str = ""                                          # 本轮读过哪类外部内容（空=没有）
+    rule_ask: bool = False                                     # 当前调用命中了用户写的 ask 规则
     live_tools: Any = None                                     # 本轮真正挂给模型的工具表（按需加载会往里加）
     # 本轮有哪几项是**替用户定的**（超时/无通道按推荐项走）。收尾说明必须是
     # 确定性的：界面读这一份自己画，不能指望模型在总结里顺口提一句。
@@ -341,8 +342,13 @@ TOOL_SCHEMAS = [
                                     "listing_auditor=Listing/评论/图片审核；ads_reviewer=复核广告动作"
                                     "(数据够不够、护栏有没有越)；knowledge_auditor=核对事实来源与适用范围。"
                                     "用户在 ~/.ivyea/agents/*.md 里自定义的角色名也可以填。"},
-            "max_steps": {"type": "integer", "description": "子 agent 工具步数上限；不填按角色默认"}},
-            "required": ["task"]}}},
+            "max_steps": {"type": "integer", "description": "子 agent 工具步数上限；不填按角色默认"},
+            "background": {"type": "boolean", "description": "true=后台跑，立即返回编号，跑完自动送回结论。"
+                                                             "互不依赖的几件事用它同时推进"},
+            "continue_id": {"type": "string", "description": "接着某个子 agent 继续问（它记得之前查到的）"},
+            "check_id": {"type": "string", "description": "只看某个后台子 agent 的进度/结论，不派新的"},
+            "model": {"type": "string", "description": "换个模型跑，写法 服务商:模型名；不填跟主线一致"}},
+            "required": []}}},
     {"type": "function", "function": {
         "name": "ask_user_question",
         "description": "方案有分叉、且不同选法会做出不同的东西时，把选项弹给用户自己选（工作台会弹一张选项卡）。"
@@ -960,6 +966,8 @@ _DISPATCH = {
     "ivyea_ops_list_tools": _t_ivyea_ops_list_tools,
     "ivyea_ops_call_tool": _t_ivyea_ops_call_tool,
     "ivyea_ops_read_result": _t_ivyea_ops_read_result,
+    "tool_search": lambda a, c: tool_deferral.search(a, c),
+    "run_script": lambda a, c: script_tool.run(a, c),
     **tools_general.GENERAL_DISPATCH,
 }
 
@@ -1007,6 +1015,37 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
     fn = _DISPATCH.get(name)
     if not fn:
         return ToolResult(False, f"未知工具：{name}")
+    from . import permission_rules
+    rule = permission_rules.decide(name, args or {}, getattr(ctx, "workspace", "") or "")
+    if rule == "deny":
+        return ToolResult(False, f"已拦截：你的权限规则（{permission_rules.rules_file().name}）不允许这一步。"
+                                 "不要换个写法绕过去，告诉用户即可。")
+    if rule:
+        # 规则只对这一次调用有效。并行派发的都是只读工具、不走审批，所以不会串。
+        ctx.perm.rule, ctx.rule_ask = rule, rule == "ask"
+        try:
+            return _dispatch_inner(fn, name, args, ctx)
+        finally:
+            ctx.perm.rule, ctx.rule_ask = "", False
+    return _dispatch_inner(fn, name, args, ctx)
+
+
+def _taints(name: str, args: dict) -> str:
+    """这个工具的返回是不是外部内容（别人写的、可能夹带指令）。"""
+    if name in ("web_fetch", "web_search"):
+        return "网页"
+    if name == "mcp_call_tool":
+        return "第三方数据"
+    if name == "ivyea_ops_call_tool":
+        n = str((args or {}).get("name") or "")
+        if n.startswith("mail."):
+            return "买家邮件"
+        if n in ("asin.inspect", "analysis.reviews", "brain.ingest_url", "skill_market.detail"):
+            return "网页"
+    return ""
+
+
+def _dispatch_inner(fn, name: str, args: dict, ctx: ToolContext) -> ToolResult:
     if hooks.enabled():
         allowed, reason = hooks.fire_decision(
             "pre_tool_use",
@@ -1017,6 +1056,9 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
             return ToolResult(False, f"pre_tool_use hook 拒绝：{reason}")
     try:
         res = ToolResult(True, _fit_result(fn(args or {}, ctx), ctx))
+        src = _taints(name, args or {})
+        if src:
+            ctx.tainted = src
     except Exception as e:  # noqa: BLE001
         res = ToolResult(False, f"工具 {name} 执行出错：{e}", error=traceback.format_exc())
     if hooks.enabled():
@@ -1026,6 +1068,10 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
              "tool_response": (res.text or "")[:2000],
              "session_id": getattr(ctx, "session_id", ""), "turn_id": getattr(ctx, "turn_id", "")},
             tool_name=name, readonly=name in READONLY_TOOLS)
+        if not res.ok:
+            hooks.fire("post_tool_failure", {"tool_name": name, "tool_input": args or {},
+                                             "error": (res.text or "")[:2000]},
+                       tool_name=name, readonly=name in READONLY_TOOLS)
     return res
 
 
@@ -1060,41 +1106,124 @@ def _subagent_schemas() -> list:
     return [t for t in TOOL_SCHEMAS if t["function"]["name"] in READONLY_TOOLS]
 
 
+def _subagent_provider(ctx: ToolContext, spec: str):
+    """子 agent 用哪个模型。不指定 = 跟主线同一个。指定了用不了就报错，不悄悄换回主脑。"""
+    if not spec:
+        return ctx.provider
+    from . import models
+    from .providers import from_settings
+    entry = models.by_id(spec)
+    if not entry and ":" not in spec:
+        cur = config_mod.get_model_config()
+        entry = models.by_id(f"{cur.get('provider_id') or cur.get('provider')}:{spec}")
+    if not entry:
+        raise ValueError(f"不认识的模型：{spec}（写法：服务商:模型名）")
+    config_mod.load_env()
+    key = os.environ.get(str(entry.get("key_env") or ""), "")
+    if not key and str(entry.get("auth_type") or "api_key") == "api_key":
+        raise ValueError(f"{spec} 没有配密钥")
+    return from_settings({**entry, "base_url": entry.get("base")}, key)
+
+
 def t_dispatch_subagent(args: dict, ctx: ToolContext) -> str:
     """跑一个只读子 agent 做聚焦调研，返回结论摘要（自带独立上下文，不污染主线）。
 
     角色决定它拿到什么 system prompt、能用哪些工具、能跑几步（见 subagents.py）。
     **所有角色都是只读的**：子 agent 跑在后台，写/执行类工具的审批没有人能应答。
     """
+    from . import agent_loop, bg_agents, config, subagents  # 延迟导入避免循环依赖
+    session = getattr(ctx, "session_id", "") or ""
+    check = str(args.get("check_id") or "").strip()
+    if check:
+        job = bg_agents.get(check, session)
+        return bg_agents.text(job) if job else f"没有这个子 agent：{check}"
     task = (args.get("task") or "").strip()
     if not task:
         return "task 为空：描述要子 agent 查清的问题。"
-    provider = getattr(ctx, "provider", None)
-    if provider is None:
+    if getattr(ctx, "provider", None) is None:
         return "当前环境无可用主脑 provider，无法派子 agent。"
-    from . import agent_loop, config, subagents  # 延迟导入避免循环依赖
-    role = subagents.get_role(str(args.get("role") or ""))
+    cont = str(args.get("continue_id") or "").strip()
+    prev = bg_agents.get(cont, session) if cont else None
+    if cont and prev is None:
+        return f"没有这个子 agent：{cont}，去掉 continue_id 重新派一个。"
+    if prev is not None and not prev.done.is_set():
+        return f"{cont} 还在跑，等它回来再接着问。"
+    role = subagents.get_role(prev.role if prev else str(args.get("role") or ""))
+    try:
+        provider = _subagent_provider(ctx, str(args.get("model") or role.model or "").strip())
+    except ValueError as e:
+        return f"派不出去：{e}"
     try:
         _cap = int(config.get_setting("subagent_max_steps_cap", 40))
     except (TypeError, ValueError):
         _cap = 40
     max_steps = min(int(args.get("max_steps") or role.max_steps), max(1, _cap))
-    # 子 agent 有**自己的**预算，不吃主线额度：派三个去查三件事，
-    # 不该让主线只剩三分之一的配额。
-    sub_ctx = ToolContext(workspace=getattr(ctx, "workspace", ""), plan_mode=True,
-                          provider=provider, perm=permission.PermissionState(),
-                          progress_reporting_disabled=True)
-    sub_messages = [{"role": "system", "content": role.system},
-                    {"role": "user", "content": task}]
+    background = bool(args.get("background"))
+    if background and len(bg_agents.running(session)) >= bg_agents.MAX_RUNNING:
+        return f"已有 {bg_agents.MAX_RUNNING} 个子 agent 在后台跑，先等它们回来。"
+    job = bg_agents.create(session, role.name, task, background)
+    if prev is not None:
+        sub_ctx, sub_messages = prev.ctx, prev.messages
+        sub_messages.append({"role": "user", "content": task})
+    else:
+        # 子 agent 有**自己的**预算，不吃主线额度：派三个去查三件事，
+        # 不该让主线只剩三分之一的配额。
+        sub_ctx = ToolContext(workspace=getattr(ctx, "workspace", ""), plan_mode=True,
+                              provider=provider, perm=permission.PermissionState(),
+                              progress_reporting_disabled=True)
+        sub_ctx.ops_bridge = dict(ctx.ops_bridge or {})
+        sub_ctx.ops_context = dict(ctx.ops_context or {})
+        sub_ctx.ops_readonly = True              # 板块能力只许读，写的带回主线由主线弹卡
+        sub_messages = [{"role": "system", "content": role.system},
+                        {"role": "user", "content": task}]
+    job.ctx, job.messages = sub_ctx, sub_messages
+    parent_cancel = getattr(ctx, "cancel_check", None) or (lambda: False)
+    sub_ctx.cancel_check = lambda: bool(job.stop or parent_cancel())
+    schemas = subagents.tools_for(role, _subagent_schemas())
+    if sub_ctx.ops_bridge.get("token"):
+        # 角色的白名单管的是本地工具；能查工作台数据是每个角色都需要的
+        have = {t["function"]["name"] for t in schemas}
+        schemas = schemas + [t for t in TOOL_SCHEMAS if t["function"]["name"] in _SUBAGENT_OPS - have]
+
+    def go() -> str:
+        out = agent_loop.run_turn(provider, sub_ctx, sub_messages, max_steps=max_steps,
+                                  narrate=lambda s: None, tools=schemas)
+        # 子 agent 读过的外部内容同样算主线读过：结论里可能就带着夹带的指令
+        if sub_ctx.tainted:
+            ctx.tainted = ctx.tainted or sub_ctx.tainted
+        return out
+
+    if hooks.enabled():
+        hooks.fire("subagent_start", {"id": job.id, "role": role.name, "task": task[:500], "session_id": session})
+        inner = go
+
+        def go() -> str:
+            try:
+                return inner()
+            finally:
+                hooks.fire("subagent_stop", {"id": job.id, "role": role.name, "session_id": session})
+
+    if background:
+        bg_agents.spawn(job, go)
+        return (f"已在后台派出 {job.id}（{role.name}）。你可以继续做别的，跑完会自动把结论送回来；"
+                f"要看进度用 dispatch_subagent(check_id='{job.id}')。")
     try:
-        result = agent_loop.run_turn(
-            provider, sub_ctx, sub_messages, max_steps=max_steps,
-            narrate=lambda s: None,
-            tools=subagents.tools_for(role, _subagent_schemas()))
+        job.result = go()
     except Exception as e:  # noqa: BLE001
+        job.error = str(e)
         return f"子 agent 执行出错：{e}"
+    finally:
+        job.done.set()
     head = "【子 agent 结论】" if role.name == subagents.DEFAULT_ROLE else f"【子 agent · {role.name}】"
-    return head + "\n" + (result or "（无结论）")
+    return f"{head}（{job.id}，接着追问传 continue_id）\n" + (job.result or "（无结论）")
+
+
+#: 连着工作台时，每个子 agent 角色额外拿到的只读工具
+_SUBAGENT_OPS = frozenset({"ivyea_ops_list_tools", "ivyea_ops_call_tool", "ivyea_ops_read_result",
+                           "mcp_list_tools", "mcp_call_tool"})
 
 
 _DISPATCH["dispatch_subagent"] = t_dispatch_subagent
+
+# 放在文件末尾：它们的实现反过来要用上面的派发表
+TOOL_SCHEMAS.append(script_tool.SCHEMA)

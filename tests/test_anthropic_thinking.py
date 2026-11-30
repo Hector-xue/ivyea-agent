@@ -87,8 +87,10 @@ def test_thinking_cached_and_replayed_across_tool_loop():
     # 第 1 轮：模型返回 thinking + tool_use
     ex1 = p.chat([{"role": "user", "content": "查一下"}])
     assert ex1["tool_calls"][0]["id"] == "t1"
-    assert capture[0].get("thinking") == {"type": "enabled", "budget_tokens": 16384}   # 请求带思考
-    assert capture[0]["max_tokens"] > 16384
+    # 4.6 起用 adaptive + effort（budget_tokens 在 4.7 及以后会被直接拒绝）
+    assert capture[0].get("thinking") == {"type": "adaptive", "display": "summarized"}
+    assert capture[0]["output_config"] == {"effort": "high"}
+    assert capture[0]["max_tokens"] > 8192
 
     # 第 2 轮：把 assistant(tool_calls) + tool_result 回灌（模拟 agent_loop）
     history = [
@@ -116,7 +118,7 @@ def test_oauth_path_also_gets_thinking():
     capture: list = []
     p = _provider("high", [_Msg([_Blk(type="text", text="ok")])], capture, oauth=True)
     p.chat([{"role": "user", "content": "hi"}])
-    assert capture[0].get("thinking", {}).get("budget_tokens") == 16384
+    assert capture[0].get("thinking", {}).get("type") == "adaptive"
     assert capture[0]["system"][0]["text"].startswith("You are Claude Code")
 
 
