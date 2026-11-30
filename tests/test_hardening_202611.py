@@ -36,7 +36,8 @@ def test_commands_with_side_effects_are_not_readonly(tmp_path, cmd):
     "uniq -c a.txt", "echo 'a b'", "git show HEAD:a.py",
 ])
 def test_ordinary_readonly_commands_still_pass(cmd):
-    assert policy.is_readonly_command(cmd) is True
+    # 这些是 bash 写法；cmd 里 % 和单引号是别的意思，Windows 那组在文件末尾
+    assert policy.is_readonly_command(cmd, windows=False) is True
 
 
 # ── 凭据文件 ────────────────────────────────────────────────────────────────
