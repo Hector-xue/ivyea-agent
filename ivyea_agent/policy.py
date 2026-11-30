@@ -197,6 +197,27 @@ def is_secret_path(path: str | Path) -> bool:
     return any(fnmatch.fnmatch(c, pat) for c in cands for pat in pats)
 
 
+#: 碰到工作台自己的配置、凭据、接口或服务的命令。板块能力那一侧的权限再严，一条能直接
+#: 改 hub_settings.json 的 shell 命令就能绕过去 —— 所以嵌入模式下，哪怕是「完全放行」，
+#: 这些命令也要单独确认。（正则拦不住刻意混淆，这是一道减速带，不是沙箱。）
+_PROTECTED_CMD = re.compile(
+    r"hub_settings|\.master\.key|\.ivyea\b|permissions\.json|ivyea-ops\b|IVYEA_OPS|ivyea_ops|"
+    r"(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):\d+|"
+    r"\b(systemctl|service|crontab|pkill|killall|useradd|usermod|passwd|visudo|iptables|nft)\b|"
+    r"base64\s+(-d|--decode)|\beval\b|\bxxd\s+-r", re.I)
+
+
+def touches_workbench(command: str = "", paths: list[str] | None = None) -> bool:
+    if command and _PROTECTED_CMD.search(command):
+        return True
+    for p in paths or []:
+        if not p:
+            continue
+        if is_secret_path(p) or _PROTECTED_CMD.search(Path(p).expanduser().as_posix()):
+            return True
+    return False
+
+
 def _touches_secret(args: list[str], cwd: str = "") -> bool:
     """命令参数里有没有凭据文件。通配符展开后再判：`cat ~/.ivyea/.e*` 也算。"""
     import glob as _glob

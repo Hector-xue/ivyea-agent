@@ -104,6 +104,12 @@ def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[boo
     if (getattr(ctx, "tainted", "") and kind in ("run_command", "run_python")
             and _EGRESS.search(str((detail or {}).get("command") or preview))):
         intent["force_ask"] = f"本轮读过外部内容（{ctx.tainted}），这条命令会联网，需要你确认"
+    d = detail or {}
+    if (getattr(ctx, "ops_bridge", None) and not intent.get("force_ask")
+            and policy.touches_workbench(
+                str(d.get("command") or (preview if kind == "run_python" else "")),
+                [str(d.get("path") or ""), *[str(x) for x in d.get("paths") or []]])):
+        intent["force_ask"] = "这一步会碰到工作台自己的配置、凭据或服务，需要你确认"
     decision = permission.request_intent(intent, preview, ctx.perm)
     if decision == permission.APPROVE:
         return True, ""

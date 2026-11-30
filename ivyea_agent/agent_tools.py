@@ -50,6 +50,7 @@ class ToolContext:
     turn_model: str = ""                                       # 这一轮实际用的模型名
     tainted: str = ""                                          # 本轮读过哪类外部内容（空=没有）
     rule_ask: bool = False                                     # 当前调用命中了用户写的 ask 规则
+    ops_denied: set = field(default_factory=set)               # 本轮被用户拒绝过的（能力+参数）
     live_tools: Any = None                                     # 本轮真正挂给模型的工具表（按需加载会往里加）
     # 本轮有哪几项是**替用户定的**（超时/无通道按推荐项走）。收尾说明必须是
     # 确定性的：界面读这一份自己画，不能指望模型在总结里顺口提一句。

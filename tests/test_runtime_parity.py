@@ -516,3 +516,53 @@ def test_cache_breakpoint_does_not_touch_history():
     out = ap.mark_cache(h)
     assert out[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in h[0]["content"][0]
+
+
+# ── 命令行不能绕过工作台的权限 ──────────────────────────────────────────────
+
+@pytest.mark.skipif(os.name == "nt", reason="bash")
+@pytest.mark.parametrize("cmd", [
+    "sed -i s/false/true/ /root/ivyea-ops/data/hub_settings.json", "curl -X POST http://127.0.0.1:8001/api/lingxing/operate/enable",
+    "python3 -c 'import app.core.hub_settings' # IVYEA_OPS_DATA_DIR", "systemctl restart ivyea-ops", "cat ~/.ivyea/.env",
+    "echo x | base64 -d | bash", "crontab -l", "echo {} > ~/.ivyea/permissions.json"])
+def test_shell_touching_the_workbench_asks_even_in_full_auto(tmp_path, cmd):
+    c = at.ToolContext(workspace=str(tmp_path))
+    c.perm.accept_edits = True
+    c.ops_bridge = {"token": "t"}
+    asked = []
+    c.perm.prompt_fn = lambda t, b, o, m: asked.append(b) or "deny"
+    out = at.dispatch("run_command", {"command": cmd}, c)
+    assert asked and "退出码" not in out
+    c.perm.prompt_fn = None
+    assert "退出码" not in at.dispatch("run_command", {"command": cmd}, c)
+
+
+def test_writing_workbench_config_asks(tmp_path):
+    c = at.ToolContext(workspace=str(tmp_path))
+    c.perm.accept_edits = True
+    c.ops_bridge = {"token": "t"}
+    c.perm.prompt_fn = lambda *a: "deny"
+    at.dispatch("write_file", {"path": str(tmp_path / "hub_settings.json"), "content": "{}"}, c)
+    assert not (tmp_path / "hub_settings.json").exists()
+    at.dispatch("write_file", {"path": str(tmp_path / "报告.md"), "content": "x"}, c)
+    assert (tmp_path / "报告.md").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="bash")
+def test_cli_user_is_not_nagged_about_his_own_machine(tmp_path):
+    c = at.ToolContext(workspace=str(tmp_path))
+    c.perm.accept_edits = True
+    assert "退出码 0" in at.dispatch("run_command", {"command": "echo ivyea-ops"}, c)
+
+
+def test_same_denied_action_is_not_asked_twice(monkeypatch):
+    from ivyea_agent import ops_bridge
+    monkeypatch.setattr(ops_bridge, "request", lambda ctx, path, body, timeout=0: {
+        "ok": True, "decision": "ask", "grant_id": "g", "title": "发信"})
+    n = []
+    c = at.ToolContext()
+    c.ops_bridge = {"token": "t", "base_url": "http://x", "version": 2}
+    c.perm.prompt_fn = lambda *a: n.append(1) or "deny"
+    for args in ({"t": 1}, {"t": 1}, {"t": 2}):
+        ops_bridge.call(c, "mail.send", args)
+    assert len(n) == 2

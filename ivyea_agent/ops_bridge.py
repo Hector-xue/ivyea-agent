@@ -269,8 +269,15 @@ def call(ctx, name: str, arguments: dict[str, Any]) -> str:
     if getattr(ctx, "ops_readonly", False) and prep.get("risk") not in ("R0", "R1"):
         return f"已拦截：这里只能读，不能执行「{prep.get('title') or name}」。把要做的事带回主线。"
     if prep.get("decision") == "ask":
+        # 用户刚拒绝过的同一件事，不许一字不改再弹一次卡
+        key = name + json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+        denied = getattr(ctx, "ops_denied", None)
+        if isinstance(denied, set) and key in denied:
+            return f"用户刚刚拒绝过「{prep.get('title') or name}」（参数完全一样），不再重复询问。先问清楚他想怎么做。"
         refused = _ask(ctx, prep, name)
         if refused:
+            if isinstance(denied, set):
+                denied.add(key)
             return refused
         grant = str(prep.get("grant_id") or "")
     data = request(ctx, "/call", {"name": name, "arguments": arguments, "grant": grant,
