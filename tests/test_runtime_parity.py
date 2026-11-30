@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import time
 import zipfile
 
@@ -294,15 +295,20 @@ class Scripted:
 
     def __init__(self, main, sub="子结论", delay=0.0):
         self.main, self.sub, self.delay, self.seen = list(main), sub, delay, []
+        self.hold = None          # 设成 Event：主线先答过一次，子 agent 才交卷（不靠计时）
 
     def chat(self, messages, tools=None, **k):
         self.seen.append([dict(m) for m in messages])
+        if self.hold is not None:
+            self.hold.wait(30)
         time.sleep(self.delay)
         return {"content": self.sub, "tool_calls": [], "usage": {}}
 
     def stream_chat(self, messages, tools=None, **k):
         self.last = [dict(m) for m in messages]
         step = self.main.pop(0)
+        if isinstance(step, str) and self.hold is not None:
+            self.hold.set()
         calls = [] if isinstance(step, str) else [{"id": "c", "name": "dispatch_subagent", "arguments": step}]
         yield {"type": "final", "content": step if isinstance(step, str) else "", "tool_calls": calls, "usage": {}}
 
@@ -315,7 +321,8 @@ def _turn(p, session):
 
 
 def test_background_result_comes_back_before_the_turn_ends():
-    p = Scripted([{"task": "慢活", "background": True}, "先答一版", "并进结论的终稿"], sub="重要结论", delay=0.5)
+    p = Scripted([{"task": "慢活", "background": True}, "先答一版", "并进结论的终稿"], sub="重要结论")
+    p.hold = threading.Event()
     text, msgs = _turn(p, "bg1")
     assert text == "并进结论的终稿"
     note = next(m for m in msgs if m["role"] == "user" and "后台任务完成" in str(m["content"]))
