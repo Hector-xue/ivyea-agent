@@ -362,3 +362,14 @@ def test_turn_context_never_reaches_the_public_transcript():
 
 def test_module_imports_clean():
     assert subprocess.run([sys.executable, "-c", "import ivyea_agent.service"], check=False).returncode == 0
+
+
+def test_lingxing_token_is_bound_to_credentials(ivyea_home, monkeypatch, tmp_path):
+    from ivyea_agent import lingxing_openapi as lx
+    monkeypatch.setattr(lx, "_TOKEN_FILE", tmp_path / "t.json")
+    cur = {"id": "A"}
+    monkeypatch.setattr(lx, "_appid", lambda: cur["id"])
+    lx._save_token({"access_token": "旧"})
+    assert lx._load_token()["access_token"] == "旧"
+    cur["id"] = "B"
+    assert lx._load_token() == {}

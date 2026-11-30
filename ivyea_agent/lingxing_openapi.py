@@ -107,12 +107,22 @@ def make_sign(params: dict[str, Any], app_id: str) -> str:
 # ── 令牌生命周期 ──────────────────────────────────────────────────────────────
 def _load_token() -> dict[str, Any]:
     try:
-        return json.loads(_TOKEN_FILE.read_text("utf-8"))
+        tok = json.loads(_TOKEN_FILE.read_text("utf-8"))
     except Exception:
         return {}
+    # 令牌跟着凭证走：换了 AppId / AppSecret，旧令牌（连同 refresh_token）必须作废
+    if not isinstance(tok, dict) or tok.get("cred") != _cred_tag():
+        return {}
+    return tok
+
+
+def _cred_tag() -> str:
+    raw = f"{_host()}|{_appid()}|{_secret()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _save_token(tok: dict[str, Any]) -> None:
+    tok = {**tok, "cred": _cred_tag()}
     config.ensure_dirs()
     tmp = _TOKEN_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(tok, ensure_ascii=False), "utf-8")
