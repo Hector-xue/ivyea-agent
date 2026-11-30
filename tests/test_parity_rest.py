@@ -676,3 +676,19 @@ def test_readonly_mode_can_run_tests_but_tests_cannot_write(tmp_path):
     (tmp_path / "test_x.py").write_text("open('side.txt', 'w').write('x')\n", encoding="utf-8")
     out = at.dispatch("run_tests", {"command": "python3 test_x.py"}, at.ToolContext(workspace=str(tmp_path), plan_mode=True))
     assert "沙箱" in out and not (tmp_path / "side.txt").exists()
+
+
+def test_keepalive_lines_let_the_stop_button_work():
+    evs = list(openai_compat.parse_sse([": keep-alive", "", 'data: {"choices":[{"delta":{"content":"hi"}}]}', "data: [DONE]"]))
+    assert [e["type"] for e in evs] == ["ping", "text", "final"]
+
+    class Stuck:
+        model = "m"
+
+        def stream_chat(self, *a, **k):
+            while True:
+                yield {"type": "ping"}
+    n = []
+    with pytest.raises(KeyboardInterrupt):
+        agent_loop.run_turn_stream(Stuck(), at.ToolContext(), [{"role": "user", "content": "x"}], render=lambda s: None,
+                                   narrate=lambda s: None, cancel_check=lambda: n.append(1) or len(n) > 5)

@@ -51,7 +51,7 @@ class ChainProvider(LLMProvider):
             yielded = False
             try:
                 for ev in prov.stream_chat(messages, tools=tools, **kw):
-                    yielded = True
+                    yielded = yielded or ev.get("type") != "ping"
                     yield ev
                 return
             except LLMError as e:

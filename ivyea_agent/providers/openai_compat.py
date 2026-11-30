@@ -19,6 +19,10 @@ _REASONING_MODEL_RE = re.compile(
     r"(?:^|[-_/])(o[1345](?:-|$)|reasoner|qwq|deepseek-r1|-r1(?:-|$)|glm-z|thinking)", re.I)
 
 
+#: 一次流式调用最长多久（秒）
+_STREAM_MAX = 30 * 60
+
+
 def _reasoning_effort_for(model: str, effort: str) -> str | None:
     """把思考旋钮映射成 OpenAI reasoning_effort，仅对推理型模型返回值，否则 None(不加)。
     off→minimal、low/medium/high→同名、auto→None(用模型默认)。"""
@@ -66,6 +70,11 @@ def parse_sse(lines: Iterable[str]) -> Iterator[dict]:
             continue
         line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
         line = line.strip()
+        if line.startswith(":"):
+            # 保活行（": keep-alive"）。上层只在收到事件时才看"用户按停止没有"，
+            # 不吐点东西出去的话，服务商排队时停止按钮就一直不生效。
+            yield {"type": "ping"}
+            continue
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
@@ -208,8 +217,13 @@ class OpenAICompatProvider(LLMProvider):
                         last = f"HTTP {resp.status_code}: {resp.read().decode('utf-8', 'replace')[:200]}"
                         retryable = resp.status_code in _RETRYABLE
                     else:
+                        began = time.monotonic()
                         for ev in parse_sse(resp.iter_lines()):
-                            yielded = True
+                            # 保活行会让读超时永远不触发，所以另设一个总时长
+                            if time.monotonic() - began > _STREAM_MAX:
+                                raise LLMError(f"模型这一步超过 {_STREAM_MAX // 60} 分钟没有结束，已中断")
+                            # 只收到过保活的，失败了照样可以重试/换备用
+                            yielded = yielded or ev["type"] != "ping"
                             yield ev
                         return   # 流式正常结束
             except httpx.HTTPError as exc:
