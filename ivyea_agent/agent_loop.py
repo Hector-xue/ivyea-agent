@@ -616,10 +616,12 @@ def _dispatch_tool_calls(ctx: ToolContext, messages: list, status: TurnStatus, t
         """
         status.record_tool_call(tc["name"])
         seq = status.tool_calls
-        narrate(ui.tool_call(tc["name"], tc.get("arguments") or {}))
+        # 结构化事件在前：界面收到第一条 step 之后就不再渲染文字叙述，反过来的话
+        # 每轮第一个工具会多出一行终端样式的英文工具名。
         _emit_safe(emit, stream_json.step_event(
             getattr(ctx, "session_id", ""), getattr(ctx, "turn_id", ""),
             tc["id"], seq, tc["name"], tc.get("arguments") or {}, "running"))
+        narrate(ui.tool_call(tc["name"], tc.get("arguments") or {}))
         return seq
 
     if parallel:
