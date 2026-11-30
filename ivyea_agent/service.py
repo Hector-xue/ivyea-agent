@@ -175,13 +175,25 @@ def chat_rewind(payload: dict[str, Any]) -> dict[str, Any]:
         turn = int(payload.get("turn"))
     except (TypeError, ValueError):
         return {"ok": False, "error": "bad_turn", "detail": "turn 不对"}
+    from . import transcript
+    expect = str(payload.get("expect") or "").strip()
+    if expect:
+        # 界面数的轮号可能对不上（追加指令各算一轮、但界面上不单独成格），按原话找最近的那一轮
+        users = [m for m in (sessions.load(sid) or {}).get("messages") or []
+                 if m.get("role") == "user" and not transcript.is_injected_user_message(m.get("content"))]
+        hits = [i for i, m in enumerate(users)
+                if task_scope._user_said(transcript._text_of(m.get("content"))).strip() == expect
+                or transcript._text_of(m.get("content")).strip().startswith(expect + "\n\n[")]
+        if not hits:
+            return {"ok": False, "error": "bad_turn", "detail": "找不到这句话，请刷新页面再试。"}
+        turn = min(hits, key=lambda i: abs(i - turn))
     live = live_turn.get(sid)
     if live is not None and live.running:
         return {"ok": False, "error": "busy", "detail": "这条会话正在跑，先停下再回退。"}
     if payload.get("dry_run"):
         p = checkpoints.plan(sid, turn)
         p.pop("_first", None)
-        return {"ok": True, "dry_run": True, **p}
+        return {"ok": True, "dry_run": True, "turn": turn, **p}
     return checkpoints.rewind(sid, turn, files=payload.get("files", True) is not False,
                               force=payload.get("force") is True)
 
