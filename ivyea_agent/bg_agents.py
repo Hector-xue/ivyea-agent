@@ -33,6 +33,8 @@ class Job:
     result: str = ""
     error: str = ""
     background: bool = False
+    origin: str = ""          # 可写子 agent：真仓库的工作目录
+    clone: str = ""           # 可写子 agent：它的独立克隆
     delivered: bool = False
     stop: bool = False
     started: float = field(default_factory=time.time)

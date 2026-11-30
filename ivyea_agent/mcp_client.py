@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from typing import Any, Optional
 
 import httpx
 
 from . import subproc_env
+
+
+#: 一次工具调用最长多久（收到进度就一直等，到这里为止）
+CALL_MAX = 15 * 60.0
 
 
 class MCPError(Exception):
@@ -60,13 +65,55 @@ class MCPClient:
         self.session_id: Optional[str] = None
         self._id = 0
         self._proc: subprocess.Popen | None = None
+        #: 收到进度通知时调用；None = 不关心
+        self.on_progress: Any = None
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json",
              "Accept": "application/json, text/event-stream", **self.headers}
         if self.session_id:
             h["Mcp-Session-Id"] = self.session_id
+        # 登录得来的令牌。配置里自己写了 Authorization 的以配置为准。
+        if self.url and not any(k.lower() == "authorization" for k in self.headers):
+            from . import mcp_oauth
+            tok = mcp_oauth.token(self.url)
+            if tok:
+                h["Authorization"] = f"Bearer {tok}"
         return h
+
+    def _stream_call(self, body: dict[str, Any]) -> httpx.Response | dict[str, Any]:
+        """工具调用：边收边看。对面只要还在发进度，就不算超时（总时长另有上限）。
+
+        以前一次性等完整响应，60 秒没收完就当失败 —— 报告类工具在对面其实还跑着。
+        """
+        deadline = time.time() + max(self.timeout, CALL_MAX)
+        with httpx.stream("POST", self.url, params=self.query or None, headers=self._headers(),
+                          json=body, timeout=self.timeout) as resp:
+            if resp.status_code >= 400 or "text/event-stream" not in resp.headers.get("content-type", ""):
+                resp.read()
+                return resp
+            sid = resp.headers.get("mcp-session-id")
+            if sid:
+                self.session_id = sid
+            for line in resp.iter_lines():
+                if time.time() > deadline:
+                    raise MCPError(f"调用超过 {int(CALL_MAX)} 秒")
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    msg = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("method") == "notifications/progress" and self.on_progress:
+                    try:
+                        self.on_progress(msg.get("params") or {})
+                    except Exception:  # noqa: BLE001 —— 画进度失败不能影响调用
+                        pass
+                elif msg.get("id") == body["id"]:
+                    return msg
+        raise MCPError("连接断开，没有收到结果")
 
     @staticmethod
     def _parse_response(resp: httpx.Response) -> Optional[dict[str, Any]]:
@@ -92,11 +139,21 @@ class MCPClient:
             body["params"] = params
         if self.transport == "stdio":
             return self._rpc_stdio(body)
-        try:
-            resp = httpx.post(self.url, params=self.query or None,
-                              headers=self._headers(), json=body, timeout=self.timeout)
-        except Exception as exc:  # noqa: BLE001
-            raise MCPError(f"连接失败：{exc}") from exc
+        resp = self._send(body)
+        if isinstance(resp, dict):
+            if resp.get("error"):
+                raise MCPError(f"MCP 错误：{resp['error']}")
+            return resp.get("result")
+        if resp.status_code == 401:
+            from . import mcp_oauth
+            if mcp_oauth.token(self.url) and mcp_oauth.refresh(self.url):
+                resp = self._send(body)
+                if isinstance(resp, dict):
+                    if resp.get("error"):
+                        raise MCPError(f"MCP 错误：{resp['error']}")
+                    return resp.get("result")
+            if resp.status_code == 401 and "authorization" not in {k.lower() for k in self.headers}:
+                raise MCPError("需要登录：在终端跑 `ivyea mcp login <名字>`（服务器上加 --no-browser）")
         sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
         if sid:
             self.session_id = sid
@@ -108,6 +165,17 @@ class MCPClient:
         if data.get("error"):
             raise MCPError(f"MCP 错误：{data['error']}")
         return data.get("result")
+
+    def _send(self, body: dict[str, Any]) -> httpx.Response | dict[str, Any]:
+        try:
+            if body.get("method") == "tools/call":
+                return self._stream_call(body)
+            return httpx.post(self.url, params=self.query or None,
+                              headers=self._headers(), json=body, timeout=self.timeout)
+        except MCPError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise MCPError(f"连接失败：{exc}") from exc
 
     def child_env(self) -> dict[str, str]:
         """stdio server 子进程的环境：白名单 + 本服务器显式声明的那些。
@@ -195,7 +263,10 @@ class MCPClient:
         return (res or {}).get("tools", []) if isinstance(res, dict) else []
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict[str, Any]:
-        return self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
+        params: dict[str, Any] = {"name": name, "arguments": arguments or {}}
+        if self.transport != "stdio":
+            params["_meta"] = {"progressToken": f"p{self._id + 1}"}
+        return self._rpc("tools/call", params)
 
     def list_resources(self) -> list[dict[str, Any]]:
         res = self._rpc("resources/list")

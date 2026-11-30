@@ -288,6 +288,23 @@ def append_turn(sid: str, system: str, new_messages: list[dict], *, model: str =
                      if turn_stat else dict(cur.get("stats") or {})))
 
 
+def truncate(sid: str, n_messages: int, turn: int, dropped_calls: Optional[set] = None) -> None:
+    """按轮回退用：只留前 n 条消息，连带去掉被删轮次的步骤和时间账。"""
+    with _lock_for(sid):
+        cur = load(sid) or {}
+        gone = dropped_calls or set()
+        path = path_for(sid)
+        cur["messages"] = list(cur.get("messages") or [])[:n_messages]
+        cur["steps"] = [s for s in cur.get("steps") or [] if s.get("id") not in gone]
+        cur["skill_matches"] = [s for s in cur.get("skill_matches") or [] if s.get("anchor") not in gone]
+        if isinstance(cur.get("turn_times"), list):
+            cur["turn_times"] = [t for t in cur["turn_times"]
+                                 if not isinstance(t, dict) or int(t.get("turn", -1)) < turn]
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+
 def load(sid: str) -> Optional[dict[str, Any]]:
     if not is_safe_id(sid):
         return None          # 查询语义：非法 id 等同"查无此会话"，不必抛
@@ -316,6 +333,8 @@ def delete(sid: str) -> bool:
             return False
         if p.exists():
             p.unlink()
+            from . import checkpoints
+            checkpoints.forget(sid)
             return True
     except Exception:
         pass

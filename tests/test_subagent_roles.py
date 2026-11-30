@@ -63,7 +63,8 @@ def test_a_role_that_narrows_to_nothing_falls_back_to_everything():
 def test_every_role_prompt_forbids_writing_and_recursing():
     for role in subagents.BUILTIN_ROLES.values():
         assert "不要再派子 agent" in role.system, role.name
-        assert "不能写文件" in role.system, role.name
+        # coder 写的是独立克隆，边界靠 write_root / allowed_tools / 沙箱，不靠提示词
+        assert "不能写文件" in role.system or role.name == "coder", role.name
 
 
 # ── 用户自定义角色 ───────────────────────────────────────────────────────────

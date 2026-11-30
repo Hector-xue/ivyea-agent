@@ -86,9 +86,28 @@ _EGRESS = re.compile(r"\b(curl|wget|nc|ncat|netcat|scp|sftp|rsync|ssh|ftp|telnet
                      r"npm\s+publish|twine|gh\s|aws\s|lark-cli)\b|/dev/tcp/|https?://", re.I)
 
 
+def _outside_write_root(ctx, detail: dict | None) -> str:
+    """可写子 agent 只能写自己的克隆。返回越界的路径，没有越界返回空串。"""
+    root = str(getattr(ctx, "write_root", "") or "")
+    if not root:
+        return ""
+    base = Path(root).resolve()
+    d = detail or {}
+    for raw in [d.get("path"), *(d.get("paths") or [])]:
+        if not raw:
+            continue
+        p = Path(str(raw)).expanduser().resolve()
+        if base not in p.parents or ".git" in p.relative_to(base).parts:
+            return str(raw)
+    return ""
+
+
 def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[bool, str]:
     """写/执行前门控：计划模式拒绝；否则人工审批。返回 (放行?, 拒绝消息)。
     detail：给 policy 档无人值守判定用的结构化信息（command/path），并入 intent。"""
+    bad = _outside_write_root(ctx, detail)
+    if bad:
+        return False, f"已拦截：只能写自己的克隆，不能写 {bad}。"
     if getattr(ctx, "plan_mode", False):
         # 记一笔：这一轮有多少个写操作是被"只读"挡下的。
         # 界面上必须说得出这件事 —— 用户看到的是模型转述的"被拦截"，然后跑去
@@ -301,13 +320,17 @@ def t_web_search(args: dict, ctx) -> str:
     q = args.get("query", "")
     if not q:
         return "query 为空。"
+    from . import web_search_providers
     try:
-        rows = _search_results(q, 8)
+        rows, used, note = web_search_providers.search(q, 8)
     except Exception as e:  # noqa: BLE001
         return f"搜索失败（尽力而为）：{e}"
     if not rows:
-        return "（无结果，或搜索源受限）"
-    out = [f"  · {title}\n    {href}" for title, href in rows]
+        return "（无结果，或搜索源受限）" + (f"\n{note}" if note else "")
+    out = [f"  · {x['title']}" + (f"（{x['date']}）" if x.get("date") else "") + f"\n    {x['url']}"
+           + (f"\n    {x['snippet']}" if x.get("snippet") else "") for x in rows]
+    if note:
+        out.append(f"（{note}）")
     # 同 web_fetch 末尾那句：来源要能点。搜索结果本来就带 URL，缺的只是"写进回答"。
     out.append("（引用其中任何一条时，在回答里写成可点击的 markdown 链接 `[标题](URL)`。）")
     return "\n".join(out)
@@ -729,12 +752,18 @@ def t_code_apply_patch(args: dict, ctx) -> str:
     if not ok:
         return msg
     # 4) 落盘 + 跑测试
+    from . import checkpoints
+    for _p in _paths:
+        checkpoints.capture(ctx, _p)
     try:
         result = code_agent.patch_apply_loop(
             spec, root=root,
             test_command=args.get("test_command", "") or "", execute=True)
     except Exception as e:  # noqa: BLE001
         return f"补丁执行出错：{e}"
+    finally:
+        for _p in _paths:
+            checkpoints.committed(ctx, _p)
     return _truncate(code_agent.render_run(result))
 
 
@@ -883,6 +912,8 @@ def t_mcp_call_tool(args: dict, ctx) -> str:
         return (f"{server}.{tool} 缺必填参数：{'、'.join(need)}。参数："
                 f"{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
     readonly = mcp_pool.is_readonly(spec, meta)
+    if getattr(ctx, "ops_readonly", False) and not readonly:
+        return f"已拦截：这里只能调声明只读的 MCP 工具，{server}.{tool} 不是。"
     if getattr(ctx, "plan_mode", False) and not readonly:
         return f"计划模式（只读）：不调用 MCP 工具 {server}.{tool}（它没有声明只读）。/approve 后再做。"
     if not spec.get("trusted") and not readonly:
@@ -1009,6 +1040,8 @@ def t_write_file(args: dict, ctx) -> str:
     ok, msg = _gate(ctx, "write_file", preview, detail={"path": str(p)})
     if not ok:
         return msg
+    from . import checkpoints
+    checkpoints.capture(ctx, p)
     try:
         before = ""
         if exists:
@@ -1018,6 +1051,7 @@ def t_write_file(args: dict, ctx) -> str:
                 before = ""
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+        checkpoints.committed(ctx, p)
         _record_change(ctx, p, "overwrite" if exists else "create", before, content)
         return f"已写入 {p}（{len(content)} 字）"
     except Exception as e:  # noqa: BLE001
@@ -1053,8 +1087,11 @@ def t_edit_file(args: dict, ctx) -> str:
     ok, msg = _gate(ctx, "edit_file", preview, detail={"path": str(p)})
     if not ok:
         return msg
+    from . import checkpoints
+    checkpoints.capture(ctx, p)
     try:
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
+        checkpoints.committed(ctx, p)
         # scope=fragment：这里的 diff 只是被替换的那一段，不是整文件。
         # 行号是片段内的相对行号，界面上要标明，否则会被当成文件行号去对。
         _record_change(ctx, p, "edit", old, new, scope="fragment")
@@ -1170,17 +1207,40 @@ def _scan_command_outputs(ctx, workdir: str, since: float) -> None:
 
 def _run(cmd, args, ctx, kind: str, preview: str, *, auto_ok: bool = False,
          detail: dict | None = None) -> str:
-    if not auto_ok:   # 只读命令(auto_ok)免审批，也可在计划模式下跑（本就只读）
+    from . import sandbox
+    workdir = getattr(ctx, "workspace", "") or os.getcwd()
+    box = ""
+    if kind in ("run_command", "run_python"):
+        box = sandbox.mode_for(ctx)
+        # 明确只读的命令在只读档直接跑，不进沙箱（它要能看工作目录以外的东西）
+        if box == "readonly" and auto_ok:
+            box = ""
+        if box and not sandbox.available():
+            if getattr(ctx, "sandbox", ""):
+                return "这台机器没有可用的命令沙箱，这里不能跑命令。"
+            box = ""
+        if box == "readonly" and not sandbox.workspace_ok(workdir):
+            box = ""
+    if box == "readonly":
+        # 只读文件系统 + 无网络 + 看不到别处：跑什么都改不了东西，所以不用审批。
+        # 用户写了 ask 规则的除外。
+        if getattr(ctx, "rule_ask", False):
+            return f"计划模式（只读）：按你的权限规则，{kind} 需要确认，只读档不执行。"
+    elif not auto_ok:   # 只读命令(auto_ok)免审批，也可在计划模式下跑（本就只读）
         ok, msg = _gate(ctx, kind, preview, detail=detail)
         if not ok:
             return msg
-    workdir = getattr(ctx, "workspace", "") or os.getcwd()
+    if box:
+        cmd = [*sandbox.prefix_for(box, workdir), *cmd]
     timeout = int(args.get("timeout") or _EXEC_TIMEOUT)
     # 减 1 秒：文件系统的 mtime 粒度和这里取的时间可能差一点，卡太紧会漏掉
     # 命令一开始就写出来的那个文件。宁可多扫一个也别漏。
     started = time.time() - 1.0
     try:
-        proc = subprocess.run(cmd, cwd=workdir, timeout=timeout, env=config.child_env(),
+        proc = subprocess.run(cmd, cwd=workdir, timeout=timeout,
+                              # 沙箱里的 1 号进程就是 bwrap 自己，--clearenv 管不到它，
+                              # `cat /proc/1/environ` 读得到 —— 所以连它的环境也得是空的
+                              env=sandbox.CLEAN_ENV if box else config.child_env(),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace",
                               preexec_fn=_make_preexec(timeout))
@@ -1188,9 +1248,16 @@ def _run(cmd, args, ctx, kind: str, preview: str, *, auto_ok: bool = False,
         return f"超时（>{timeout}s）已终止。"
     except Exception as e:  # noqa: BLE001
         return f"执行失败：{e}"
-    _scan_command_outputs(ctx, workdir, started)
+    if box != "readonly":
+        _scan_command_outputs(ctx, workdir, started)
     out = proc.stdout or ""
-    head = f"[退出码 {proc.returncode}]\n"
+    head = (sandbox.NOTE[box] + "\n" if box else "") + f"[退出码 {proc.returncode}]\n"
+    if box and proc.returncode != 0 and re.search(
+            r"Read-only file system|Network is unreachable|Could not resolve|Temporary failure in name resolution|"
+            r"No such file or directory|Permission denied|只读文件系统", out):
+        head += ("（失败可能是沙箱限制造成的：" + (
+            "这里不能写文件、没有网络、看不到工作目录以外的东西。要真执行，请用户切到「审批放行」。"
+            if box == "readonly" else "只能写工作目录、看不到别处。") + "）\n")
     if not out:
         # **别只说"（无输出）"**。用户实测里，一段成功写了文件的 Python 脚本因为
         # 自己没 print，模型看到这三个字就断定"沙箱不通、复制根本没执行"，放弃了
@@ -1230,6 +1297,12 @@ def finished_background(ctx) -> list[str]:
 def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
                     detail: dict | None = None) -> str:
     """在后台起进程，立即返回 bash_id；输出写临时日志，供 bash_output 轮询。"""
+    from . import sandbox
+    if getattr(ctx, "sandbox", ""):
+        return "沙箱里不支持后台命令，直接前台跑（可以把 timeout 调大）。"
+    _box = sandbox.mode_for(ctx)
+    if _box in ("strict", "workspace") and sandbox.available():
+        cmd = [*sandbox.prefix_for(_box, getattr(ctx, "workspace", "") or os.getcwd()), *cmd]
     if not auto_ok:
         ok, msg = _gate(ctx, "run_command", preview, detail=detail)
         if not ok:
@@ -1240,7 +1313,7 @@ def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
     bash_id = f"bg-{_BG_SEQ[0]}"
     logf = tempfile.NamedTemporaryFile(prefix=f"ivyea-{bash_id}-", suffix=".log", delete=False)
     try:
-        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT, env=config.child_env(),
+        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT, env=(sandbox.CLEAN_ENV if cmd and cmd[0] == "bwrap" else config.child_env()),
                                 text=True, encoding="utf-8", errors="replace",
                                 preexec_fn=_make_preexec(0) if os.name != "nt" else None)
     except Exception as e:  # noqa: BLE001

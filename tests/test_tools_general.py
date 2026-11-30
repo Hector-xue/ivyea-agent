@@ -113,7 +113,8 @@ def test_run_python(tmp_path):
 def test_run_python_blocked_plan(tmp_path):
     ctx = _ctx(tmp_path, allow=["run_python"])
     ctx.plan_mode = True
-    assert "计划模式" in tg.t_run_python({"code": "print(1)"}, ctx)
+    out = tg.t_run_python({"code": "open('x.txt', 'w').write('1')"}, ctx)
+    assert "只读" in out and not (tmp_path / "x.txt").exists()
 
 
 def test_run_command(tmp_path):

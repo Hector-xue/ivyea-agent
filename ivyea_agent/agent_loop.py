@@ -584,6 +584,12 @@ def _record_tool_result(ctx: ToolContext, messages: list, tc: dict, res, duratio
                 ch.get("path", ""), ch.get("action", ""), ch.get("diff", ""),
                 ch.get("scope", "file")))
         changes.clear()
+    cards = getattr(ctx, "result_cards", None)
+    if cards:
+        for card in cards:
+            _emit_safe(emit, {"type": "result_card", "session_id": getattr(ctx, "session_id", ""),
+                              "turn_id": getattr(ctx, "turn_id", ""), "id": tc["id"], "card": card})
+        cards.clear()
     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
 
 

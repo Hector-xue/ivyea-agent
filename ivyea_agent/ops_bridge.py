@@ -282,7 +282,16 @@ def call(ctx, name: str, arguments: dict[str, Any]) -> str:
         grant = str(prep.get("grant_id") or "")
     data = request(ctx, "/call", {"name": name, "arguments": arguments, "grant": grant,
                                   "wait": _CALL_WAIT}, timeout=_CALL_WAIT + 40)
-    return to_text(_follow(ctx, data))
+    data = _follow(ctx, data)
+    card = data.pop("card", None)
+    if card is not None:
+        from . import result_cards
+        ok = result_cards.accept(card)
+        if ok is not None and len(ctx.result_cards) < result_cards.MAX_PER_TURN:
+            ctx.result_cards.append(ok)
+            # 让模型知道用户已经看到表了，别再抄一遍
+            data["shown_to_user"] = "这份数据已以表格/图的形式展示给用户，回答里直接说结论，不用再抄一遍表。"
+    return to_text(data)
 
 
 def read_result(ctx, args: dict[str, Any]) -> str:

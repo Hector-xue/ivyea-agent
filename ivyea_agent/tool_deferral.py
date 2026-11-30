@@ -34,7 +34,7 @@ _loaded: "OrderedDict[str, list[str]]" = OrderedDict()
 SCHEMA: dict[str, Any] = {"type": "function", "function": {
     "name": "tool_search",
     "description": "按需载入更多工具。当前没挂出来的还有：代码检索与补丁、测试、后台命令、图片识别、"
-                   "Listing/评论/主图审计、账户诊断与巡检、情景记忆、长任务、技能编写、MCP 资源等。"
+                   "Listing/评论/主图审计、账户诊断与巡检、情景记忆、长任务、技能编写，以及各 MCP 服务器的工具等。"
                    "用一两个词描述要做的事，命中的工具会立刻挂上，下一步就能直接调用。",
     "parameters": {"type": "object", "properties": {
         "query": {"type": "string", "description": "要做的事或工具名，如「跑测试」「图片识字」"}},
@@ -87,6 +87,54 @@ def _terms(q: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+_MCP_NAME = re.compile(r"[^A-Za-z0-9_-]")
+_mcp_names: dict[str, tuple[str, str]] = {}
+
+
+def mcp_name(server: str, tool: str) -> str:
+    """MCP 工具的一等名字：``mcp__服务器__工具``（各家接口只认 64 位以内的字母数字下划线）。"""
+    n = f"mcp__{_MCP_NAME.sub('_', server)}__{_MCP_NAME.sub('_', tool)}"
+    if len(n) > 64:
+        import hashlib
+        n = n[:55] + "_" + hashlib.sha1(f"{server}|{tool}".encode()).hexdigest()[:8]
+    _mcp_names[n] = (server, tool)
+    return n
+
+
+def split_mcp(name: str) -> tuple[str, str]:
+    """一等名字 → (服务器, 工具)。进程重启后表是空的，按配置里的服务器名反推。"""
+    if name in _mcp_names:
+        return _mcp_names[name]
+    body = name[len("mcp__"):]
+    for server in sorted(config.load_mcp().get("mcpServers", {}), key=len, reverse=True):
+        prefix = _MCP_NAME.sub("_", server) + "__"
+        if body.startswith(prefix):
+            return server, body[len(prefix):]
+    return body.split("__", 1)[0], body.split("__", 1)[-1]
+
+
+def _mcp_matches(terms: list[str]) -> list[tuple[int, dict[str, Any]]]:
+    """匹配 MCP 工具。只看**已经列过的**服务器（目录有缓存）；没列过的现列一次，连不上就跳过。"""
+    from . import tools_general
+    out = []
+    for server in config.load_mcp().get("mcpServers", {}):
+        rows, err = tools_general._mcp_tools(server)
+        if err:
+            continue
+        for t in rows:
+            n, d = str(t.get("name")).lower(), str(t.get("description") or "").lower()
+            sc = sum(4 if w in n or w == server.lower() else (1 if w in d else 0) for w in terms)
+            if sc:
+                params = t.get("inputSchema") or {}
+                if params.get("type") != "object":
+                    params = {"type": "object", "properties": {}}
+                out.append((sc, {"type": "function", "function": {
+                    "name": mcp_name(server, str(t["name"])),
+                    "description": f"[{server}] {' '.join(str(t.get('description') or '').split())[:500]}",
+                    "parameters": {k: v for k, v in params.items() if not k.startswith("$")}}}))
+    return out
+
+
 def search(args: dict[str, Any], ctx: Any) -> str:
     from .agent_tools import TOOL_SCHEMAS
     query = str(args.get("query") or "").strip()
@@ -105,6 +153,11 @@ def search(args: dict[str, Any], ctx: Any) -> str:
         if sc:
             scored.append((sc, n, t))
     scored.sort(key=lambda x: (-x[0], x[1]))
+    if getattr(ctx, "allowed_tools", None) is None:
+        for sc, t in _mcp_matches(terms):
+            if _name(t) not in have:
+                scored.append((sc, _name(t), t))
+        scored.sort(key=lambda x: (-x[0], x[1]))
     top = [x for x in scored[:5] if x[0] * 2 >= scored[0][0]]
     if not top:
         already = [n for n in have if any(w in n for w in terms)]
@@ -112,6 +165,7 @@ def search(args: dict[str, Any], ctx: Any) -> str:
                 + "工作台功能用 ivyea_ops_list_tools 搜，外部 MCP 用 mcp_list_tools 搜。")
     if isinstance(live, list):
         live.extend(t for _, _, t in top)
-    _remember(getattr(ctx, "session_id", "") or "", [n for _, n, _ in top])
+    # MCP 工具不跨轮记：目录会变，下一轮按名字也照样调得到
+    _remember(getattr(ctx, "session_id", "") or "", [n for _, n, _ in top if not n.startswith("mcp__")])
     return "已载入，下一步可直接调用：\n" + "\n".join(
         f"- {n}：{str(t['function'].get('description') or '')[:160]}" for _, n, t in top)

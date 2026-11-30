@@ -9,7 +9,7 @@
 
 两条硬约束
 ----------
-1. **所有角色都是只读的。** `data_analyst` 看着该给 `run_python`，不给的理由有三条，
+1. **除 coder 外所有角色都是只读的。** coder 写的是独立克隆（见 coder_agent.py），碰不到真仓库。 `data_analyst` 看着该给 `run_python`，不给的理由有三条，
    任意一条单独成立就足够：
 
    * **并行派发时审批会打架。** `dispatch_subagent` 在 `PARALLEL_SAFE` 里，同一步派多个
@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import coder_agent, config
 
 DEFAULT_ROLE = "researcher"
 #: 单个子 agent 的步数默认上限（角色可覆盖，仍受 `subagent_max_steps_cap` 封顶）。
@@ -64,6 +64,12 @@ BUILTIN_ROLES: dict[str, Role] = {
         description="通用只读调研（默认）",
         system=("你是只读调研子 agent。用只读工具把交给你的问题查清楚，"
                 "最后用简洁中文给出结论与依据(文件:行/来源)。" + _COMMON_TAIL),
+    ),
+    "coder": Role(
+        name="coder",
+        description="在独立克隆里改代码、跑测试，交回一份待合并的补丁",
+        system=coder_agent.SYSTEM,
+        max_steps=40,
     ),
     "code_explorer": Role(
         name="code_explorer",

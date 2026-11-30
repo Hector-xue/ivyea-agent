@@ -11,7 +11,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import config as config_mod, script_tool, tool_deferral
+from . import coder_agent, config as config_mod, script_tool, tool_deferral
 from . import account_diagnosis, action_queue, actions as act_mod, competitor_audit, executor, guardrails, hooks, image_audit, knowledge, listing_audit, memory, memory_core, memory_store, ocr, offer_audit, ops_bridge, permission, patrol as patrol_mod, profiles, review_audit, skills, tools_general
 from .rule_engine import RuleEngineError
 
@@ -48,6 +48,11 @@ class ToolContext:
     ops_unattended: bool = False                               # 定时任务：没人在场
     ops_readonly: bool = False                                 # 子 agent / 脚本：板块能力只许读
     turn_model: str = ""                                       # 这一轮实际用的模型名
+    write_root: str = ""                                       # 只许写这个目录（可写子 agent 的克隆）
+    sandbox: str = ""                                          # 强制命令进沙箱：strict / workspace / readonly
+    allowed_tools: Any = None                                  # 只许调这些工具；None = 不限
+    checkpoint_turn: Any = None                                # 这是会话的第几轮（按轮回退用），None = 不记
+    result_cards: list = field(default_factory=list)           # 板块结果的可视化描述，主循环排空后发事件
     tainted: str = ""                                          # 本轮读过哪类外部内容（空=没有）
     rule_ask: bool = False                                     # 当前调用命中了用户写的 ask 规则
     ops_denied: set = field(default_factory=set)               # 本轮被用户拒绝过的（能力+参数）
@@ -332,13 +337,14 @@ TOOL_SCHEMAS = [
             "required": []}}},
     {"type": "function", "function": {
         "name": "dispatch_subagent",
-        "description": "派一个只读子 agent 做聚焦调研/探索，返回其结论摘要。用 role 选分工（默认通用调研）。子 agent 只能用只读工具、不能写、不能执行命令、不能再派子 agent、步数受限，且有自己的预算不吃主线额度。需要并行铺开多角度调研、或把一段独立的查证任务委派出去时用它，避免主线上下文被探索细节塞满。同一步里可以派多个不同角色并行。",
+        "description": "派一个子 agent 做聚焦调研/探索，返回其结论摘要。除 coder 外都是只读的。用 role 选分工（默认通用调研）。子 agent 只能用只读工具、不能写、不能执行命令、不能再派子 agent、步数受限，且有自己的预算不吃主线额度。需要并行铺开多角度调研、或把一段独立的查证任务委派出去时用它，避免主线上下文被探索细节塞满。同一步里可以派多个不同角色并行。",
         "parameters": {"type": "object", "properties": {
             "task": {"type": "string", "description": "交给子 agent 的具体问题/调研目标，越聚焦越好"},
             "role": {"type": "string",
-                     "enum": ["researcher", "code_explorer", "data_analyst",
+                     "enum": ["researcher", "coder", "code_explorer", "data_analyst",
                               "listing_auditor", "ads_reviewer", "knowledge_auditor"],
-                     "description": "分工角色：researcher=通用调研(默认)；code_explorer=在代码库里定位"
+                     "description": "分工角色：researcher=通用调研(默认)；coder=在独立克隆里改代码跑测试，"
+                                    "改动要 apply_agent_changes 合并才生效；code_explorer=在代码库里定位"
                                     "实现/调用方/影响面；data_analyst=拉取并解读账户广告数据；"
                                     "listing_auditor=Listing/评论/图片审核；ads_reviewer=复核广告动作"
                                     "(数据够不够、护栏有没有越)；knowledge_auditor=核对事实来源与适用范围。"
@@ -969,6 +975,7 @@ _DISPATCH = {
     "ivyea_ops_read_result": _t_ivyea_ops_read_result,
     "tool_search": lambda a, c: tool_deferral.search(a, c),
     "run_script": lambda a, c: script_tool.run(a, c),
+    "apply_agent_changes": lambda a, c: coder_agent.apply(a, c),
     **tools_general.GENERAL_DISPATCH,
 }
 
@@ -1013,6 +1020,14 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
     异常时 text 是给模型看的简短信息、error 保留 traceback 供排障。
     这里是全部工具（并行/串行/子 agent）的统一收口，pre/post_tool_use 钩子挂在此处；
     没配 hooks.json 时 enabled() 为 False，零开销。"""
+    allowed = getattr(ctx, "allowed_tools", None)
+    if allowed is not None and name not in allowed:
+        # 工具表没挂不等于调不到：派发是按名字找的，所以子 agent 的边界必须在这里拦
+        return ToolResult(False, f"这里不能用 {name}。可用：{'、'.join(sorted(allowed))}")
+    if name.startswith("mcp__"):
+        # 一等 MCP 工具只是换了个名字，权限、规则、审批全部走同一条路
+        server, tool = tool_deferral.split_mcp(name)
+        name, args = "mcp_call_tool", {"server": server, "tool": tool, "arguments": args or {}}
     fn = _DISPATCH.get(name)
     if not fn:
         return ToolResult(False, f"未知工具：{name}")
@@ -1162,7 +1177,16 @@ def t_dispatch_subagent(args: dict, ctx: ToolContext) -> str:
     background = bool(args.get("background"))
     if background and len(bg_agents.running(session)) >= bg_agents.MAX_RUNNING:
         return f"已有 {bg_agents.MAX_RUNNING} 个子 agent 在后台跑，先等它们回来。"
+    coder = role.name == "coder"
     job = bg_agents.create(session, role.name, task, background)
+    if coder and prev is None:
+        job.origin = getattr(ctx, "workspace", "") or os.getcwd()
+        job.clone, err = coder_agent.clone(job.origin, job.id)
+        if err:
+            job.done.set()
+            return f"派不出去：{err}"
+    elif coder:
+        job.origin, job.clone = prev.origin, prev.clone
     if prev is not None:
         sub_ctx, sub_messages = prev.ctx, prev.messages
         sub_messages.append({"role": "user", "content": task})
@@ -1175,16 +1199,25 @@ def t_dispatch_subagent(args: dict, ctx: ToolContext) -> str:
         sub_ctx.ops_bridge = dict(ctx.ops_bridge or {})
         sub_ctx.ops_context = dict(ctx.ops_context or {})
         sub_ctx.ops_readonly = True              # 板块能力只许读，写的带回主线由主线弹卡
+        if coder:
+            sub_ctx.workspace = sub_ctx.workspace_declared = sub_ctx.write_root = job.clone
+            sub_ctx.plan_mode, sub_ctx.perm.accept_edits = False, True
+            sub_ctx.sandbox = "strict"           # 命令一律进沙箱；没有沙箱就跑不了命令
+            sub_ctx.ops_bridge = {}              # 写代码用不上板块数据，少一个面
         sub_messages = [{"role": "system", "content": role.system},
                         {"role": "user", "content": task}]
     job.ctx, job.messages = sub_ctx, sub_messages
     parent_cancel = getattr(ctx, "cancel_check", None) or (lambda: False)
     sub_ctx.cancel_check = lambda: bool(job.stop or parent_cancel())
     schemas = subagents.tools_for(role, _subagent_schemas())
-    if sub_ctx.ops_bridge.get("token"):
+    if coder:
+        schemas = [t for t in TOOL_SCHEMAS if t["function"]["name"] in coder_agent.TOOLS]
+    elif sub_ctx.ops_bridge.get("token"):
         # 角色的白名单管的是本地工具；能查工作台数据是每个角色都需要的
         have = {t["function"]["name"] for t in schemas}
         schemas = schemas + [t for t in TOOL_SCHEMAS if t["function"]["name"] in _SUBAGENT_OPS - have]
+
+    sub_ctx.allowed_tools = frozenset(t["function"]["name"] for t in schemas)
 
     def go() -> str:
         out = agent_loop.run_turn(provider, sub_ctx, sub_messages, max_steps=max_steps,
@@ -1192,6 +1225,9 @@ def t_dispatch_subagent(args: dict, ctx: ToolContext) -> str:
         # 子 agent 读过的外部内容同样算主线读过：结论里可能就带着夹带的指令
         if sub_ctx.tainted:
             ctx.tainted = ctx.tainted or sub_ctx.tainted
+        if coder:
+            out = (f"{out}\n\n{coder_agent.summary(job.clone)}\n"
+                   f"（改动在独立克隆里，还没进真仓库。要合并调 apply_agent_changes(agent_id='{job.id}')。）")
         return out
 
     if hooks.enabled():
@@ -1228,3 +1264,4 @@ _DISPATCH["dispatch_subagent"] = t_dispatch_subagent
 
 # 放在文件末尾：它们的实现反过来要用上面的派发表
 TOOL_SCHEMAS.append(script_tool.SCHEMA)
+TOOL_SCHEMAS.append(coder_agent.APPLY_SCHEMA)

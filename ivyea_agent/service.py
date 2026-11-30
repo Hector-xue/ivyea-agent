@@ -165,6 +165,27 @@ def _model_snapshot(model_cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def chat_rewind(payload: dict[str, Any]) -> dict[str, Any]:
+    """回到某一轮之前。``dry_run`` 只说会发生什么；有文件在那之后被别人改过时不动手，除非 force。"""
+    from . import checkpoints
+    sid = str(payload.get("session_id") or "").strip()
+    if not sessions.is_safe_id(sid) or not sessions.load(sid):
+        return {"ok": False, "error": "session_not_found", "detail": "没有这条会话"}
+    try:
+        turn = int(payload.get("turn"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "bad_turn", "detail": "turn 不对"}
+    live = live_turn.get(sid)
+    if live is not None and live.running:
+        return {"ok": False, "error": "busy", "detail": "这条会话正在跑，先停下再回退。"}
+    if payload.get("dry_run"):
+        p = checkpoints.plan(sid, turn)
+        p.pop("_first", None)
+        return {"ok": True, "dry_run": True, **p}
+    return checkpoints.rewind(sid, turn, files=payload.get("files", True) is not False,
+                              force=payload.get("force") is True)
+
+
 def _model_failure(model_cfg: dict[str, Any], exc: Exception) -> dict[str, Any]:
     """记一笔失败，返回给调用方的分型（哪一类、下一步做什么）。"""
     model_health.record(model_cfg, str(exc))
@@ -1970,6 +1991,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
             # 用户那句话已经落盘了 —— 顺手把"这一轮几点开始的"也落下。收尾时再补
             # 结束时刻和时长。中途断电/进程被杀时盘上至少留着起点，而不是一片空白。
             main_turn_idx = sessions.current_turn_index(ctx.session_id)
+            ctx.checkpoint_turn = main_turn_idx
             sessions.note_turn_time(ctx.session_id, main_turn_idx, started_at=turn_started)
         except Exception:  # noqa: BLE001 — 落盘失败不该让用户这一轮跑不成
             pass
@@ -2001,6 +2023,12 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
         kind = str(ev.get("type") or "")
         if kind in ("step", "skill_match", "file_change", "goal"):
             send(kind, ev)
+        # 结果卡片：**调用方显式要才发**（老界面会把不认识的事件当成文字叙述印出来）
+        if kind == "result_card" and payload.get("stream_cards") is True:
+            send(kind, ev)
+            st = turn_steps.get(str(ev.get("id") or ""))
+            if st is not None:
+                st.setdefault("cards", []).append(ev.get("card"))
         # 计划变了就**当场**播一份。step 事件里带不了它：_slim_args 只留标量键，
         # todos 是个列表，一路上早被裁掉了（前端因此只能等 final 才拿到计划，
         # 而"接下来要干什么"最该被看到的时刻恰恰是这一轮还在跑的时候）。
@@ -2008,7 +2036,8 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
                 and str(ev.get("status") or "") in ("ok", "error")):
             send("todos", {"todos": list(ctx.todos or [])})
         if kind == "step" and ev.get("id"):
-            turn_steps[str(ev["id"])] = dict(ev)
+            _old = turn_steps.get(str(ev["id"])) or {}
+            turn_steps[str(ev["id"])] = {**dict(ev), **({"cards": _old["cards"]} if _old.get("cards") else {})}
         elif kind == "skill_match" and ev.get("skills"):
             turn_skills.append(dict(ev))
 
@@ -2816,6 +2845,10 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/config/vision":
             self._json(200, vision_status())
             return
+        if parsed.path == "/v1/config/search":
+            from . import web_search_providers
+            self._json(200, {"ok": True, **web_search_providers.status()})
+            return
         if parsed.path == "/v1/config/feishu":
             self._json(200, feishu_config_get(
                 probe=(_first(qs, "probe") in ("1", "true", "yes"))))
@@ -3140,6 +3173,14 @@ class _Handler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/chat/question":
             out = chat_question(body)
             self._json(200 if out.get("ok") else 404, out)
+            return
+        if parsed.path == "/v1/chat/rewind":
+            out = chat_rewind(body)
+            self._json(200 if out.get("ok") else (409 if out.get("error") in ("conflict", "busy") else 400), out)
+            return
+        if parsed.path == "/v1/config/search":
+            from . import web_search_providers
+            self._json(200, web_search_providers.configure(body))
             return
         if parsed.path == "/v1/chat/cancel":
             out = chat_cancel(body)

@@ -750,6 +750,16 @@ def _catalog_meta(item: dict[str, Any]) -> dict[str, Any]:
         out["max_output"] = mx
     mods = item.get("input_modalities") or (item.get("architecture") or {}).get("input_modalities") \
         if isinstance(item.get("architecture") or {}, dict) else item.get("input_modalities")
+    pr = item.get("pricing")
+    if isinstance(pr, dict):
+        def usd(k: str) -> float | None:
+            try:
+                v = float(pr.get(k))
+                return v * 1_000_000 if v >= 0 else None
+            except (TypeError, ValueError):
+                return None
+        if usd("prompt") is not None:
+            out["price"] = {"input": usd("prompt"), "output": usd("completion"), "cached_input": usd("input_cache_read")}
     if isinstance(mods, list):
         out["vision"] = "image" in [str(m).lower() for m in mods]
     return out

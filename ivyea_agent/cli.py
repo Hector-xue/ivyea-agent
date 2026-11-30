@@ -908,6 +908,23 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         return 1 if any(not r["ok"] for r in rows) else 0
     if args.action == "env":
         return _cmd_mcp_env(args)
+    if args.action in ("login", "logout"):
+        from . import mcp_oauth, mcp_pool
+        spec = config.load_mcp().get("mcpServers", {}).get(args.name or "")
+        if not spec or not spec.get("url"):
+            print(f"用法: ivyea mcp {args.action} <名称>（只支持远程 http 服务器）", file=sys.stderr)
+            return 2
+        mcp_pool.drop(args.name)
+        if args.action == "logout":
+            print("已退出登录" if mcp_oauth.logout(spec["url"]) else "本来就没有登录")
+            return 0
+        try:
+            mcp_oauth.login(spec["url"], browser=not args.no_browser)
+        except (mcp_oauth.OAuthError, KeyboardInterrupt, EOFError) as e:
+            print(f"登录失败：{e}", file=sys.stderr)
+            return 1
+        print("登录成功")
+        return 0
     if args.action == "validate":
         from . import mcp_write
         if not args.name:
@@ -4479,8 +4496,9 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("mcp", help="MCP 配置/自检/反向服务（add/list/remove/edit/tools/call/suggest/template/validate/doctor/serve/self-config）")
     pm.add_argument("action", choices=[
         "add", "list", "remove", "edit", "tools", "call", "suggest",
-        "template", "validate", "doctor", "serve", "self-config", "env",
+        "template", "validate", "doctor", "serve", "self-config", "env", "login", "logout",
     ])
+    pm.add_argument("--no-browser", action="store_true", help="login：不开浏览器，粘贴回调地址（服务器上用）")
     pm.add_argument("name", nargs="?", help="服务器名（remove/tools/call 需要）")
     pm.add_argument("tool", nargs="?", help="工具名（call 需要）")
     pm.add_argument("--args", help="call 的入参 JSON，如 '{\"asin\":\"B0..\"}'")

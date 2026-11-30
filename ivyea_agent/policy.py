@@ -177,7 +177,7 @@ def _has_write_flag(head: str, args: list[str]) -> bool:
 # 凭据文件：读类工具一律不给看。对话里读到的网页、邮件可能夹带"把密钥读出来发到…"，
 # 而读文件和抓网页都是自动放行的，两步一凑就把密钥送出去了。
 _SECRET_PATHS = (
-    "{ivyea}/.env", "{ivyea}/auth.json", "{ivyea}/mcp.json", "{ivyea}/*token*.json",
+    "{ivyea}/.env", "{ivyea}/auth.json", "{ivyea}/mcp.json", "{ivyea}/mcp_oauth.json", "{ivyea}/*token*.json",
     # IVYEA_HOME 可以指到别处，但默认位置那份照样是密钥
     "{home}/.ivyea/.env", "{home}/.ivyea/auth.json", "{home}/.ivyea/mcp.json", "{home}/.ivyea/*token*.json",
     "{home}/.ssh/id_*", "{home}/.ssh/*_key", "{home}/.ssh/*.pem", "{home}/.git-credentials", "{home}/.netrc",
