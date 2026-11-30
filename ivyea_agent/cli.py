@@ -2046,7 +2046,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         used = _ui["ctx"] or ctx_mod.estimate_tokens(messages)
         if not used:
             return ""
-        limit = int(cfg.get_setting("compact_at_tokens", ctx_mod.DEFAULT_COMPACT_AT))
+        limit = ctx_mod.compact_threshold()
         pct = min(100, round(used * 100 / max(1, limit)))
         n = 10
         filled = min(n, round(pct * n / 100))
@@ -2224,7 +2224,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         nonlocal messages
         if line in ("/compact auto", "/compact auto status"):
             state = "开启" if bool(cfg.get_setting("auto_compact", ctx_mod.DEFAULT_AUTO_COMPACT)) else "关闭"
-            th = int(cfg.get_setting("compact_at_tokens", ctx_mod.DEFAULT_COMPACT_AT))
+            th = ctx_mod.compact_threshold()
             print(ui.message("info", f"自动压缩：{state} · 阈值 {th} prompt tokens")); return True
         if line in ("/compact auto on", "/compact auto off"):
             enabled = line.endswith(" on")

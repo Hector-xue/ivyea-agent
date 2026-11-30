@@ -65,15 +65,39 @@ def runtime_context_note(now: datetime | None = None) -> str:
     动态生成，确保始终是真实当前日期。
     """
     now = (now or datetime.now()).astimezone()
-    stamp = now.strftime("%Y-%m-%d %H:%M %Z").strip()
+    stamp = now.strftime("%Y-%m-%d %Z").strip()
     weekday = _WEEKDAY_CN[now.weekday()]
+    # **只写到"天"。** 系统提示词是缓存前缀的最开头，写到分钟等于每分钟把整段前缀
+    # （系统提示词 + 工具 + 全部历史）的缓存作废一次，每轮都按全价重算。
+    # 精确时刻由 turn_context_note 写进这一轮的用户消息末尾，前缀保持不变。
     return (
-        f"\n\n[运行环境] 当前真实日期时间：{stamp}（{weekday}）。"
+        f"\n\n[运行环境] 今天的真实日期：{stamp}（{weekday}）。"
         "凡涉及\"今天/现在/最近/最新/本周/今年\"等相对时间，一律以此为准；"
         "不要凭记忆假设年份。web_search/web_fetch 抓到的网页可能是旧闻，"
         "务必对照此日期核对时效，发现结果不在目标时间范围内时，应调整查询重搜或明确告知用户。"
         + platform_note()
     )
+
+
+#: 追加在用户消息末尾的易变信息。用的是展示端**早就在剥**的标记，新老界面都不会露出来。
+TURN_CONTEXT_MARKER = "\n\n[工程上下文]"
+
+
+def turn_context_note(ops_context: dict | None = None, now: datetime | None = None) -> str:
+    """这一刻的时间、用户正看着的页面 —— 每轮都变，所以放在最后一条消息里。"""
+    now = (now or datetime.now()).astimezone()
+    note = (f"{TURN_CONTEXT_MARKER} 现在是 {now.strftime('%Y-%m-%d %H:%M %Z').strip()}"
+            f"（{_WEEKDAY_CN[now.weekday()]}）。")
+    ctx = dict(ops_context or {})
+    board = str(ctx.get("board") or ctx.get("pathname") or "").strip()
+    if board:
+        note += f"用户当前页面：{board}。"
+    if ctx:
+        try:
+            note += "页面上下文：" + json.dumps(ctx, ensure_ascii=False, default=str)[:2000]
+        except (TypeError, ValueError):
+            pass
+    return note
 
 
 def platform_note() -> str:
@@ -1215,6 +1239,12 @@ def _maybe_compact(messages: list, provider, step_idx: int, narrate: Callable[[s
     if step_idx == 0:
         return
     est = context.estimate_tokens(messages)
+    tools = getattr(ctx, "live_tools", None) if ctx is not None else None
+    saved = context.clear_old_tool_results(messages, est, context._tool_tokens(tools) if tools else 0)
+    if saved:
+        # 先清旧工具结果：不花模型调用、不丢结论，多数时候清完就不用摘要了
+        est = context.estimate_tokens(messages)
+        narrate(ui.message("info", f"已清理较早的工具结果，省下约 {saved} tok。"))
     if not context.should_compact_midturn(est):
         return
     # 越过阈值 ≠ 压得动。阈值被调到比 system 提示词还低时，用量永远在阈值之上，

@@ -14,7 +14,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import account_diagnosis, action_queue, actions as act_mod, competitor_audit, executor, guardrails, hooks, image_audit, knowledge, listing_audit, memory, memory_core, memory_store, ocr, offer_audit, permission, patrol as patrol_mod, profiles, review_audit, skills, tools_general
+from . import account_diagnosis, action_queue, actions as act_mod, competitor_audit, executor, guardrails, hooks, image_audit, knowledge, listing_audit, memory, memory_core, memory_store, ocr, offer_audit, ops_bridge, permission, patrol as patrol_mod, profiles, review_audit, skills, tools_general
 from .rule_engine import RuleEngineError
 
 
@@ -45,6 +45,11 @@ class ToolContext:
     # 「拿不准就弹选项」的通道（ask.AskFn）。None = 没人可问（cron/飞书/管道），
     # 此时 ask_user_question 立刻按推荐项继续，不等 —— 见 ask.py 顶部。
     ask_fn: Any = None
+    # 「用户按停止了吗」。等长任务的工具靠它及时收手；None = 没有这个通道。
+    cancel_check: Any = None
+    ops_unattended: bool = False                               # 定时任务：没人在场
+    ops_readonly: bool = False                                 # 子 agent / 脚本：板块能力只许读
+    live_tools: Any = None                                     # 本轮真正挂给模型的工具表（按需加载会往里加）
     # 本轮有哪几项是**替用户定的**（超时/无通道按推荐项走）。收尾说明必须是
     # 确定性的：界面读这一份自己画，不能指望模型在总结里顺口提一句。
     auto_decisions: list = field(default_factory=list)
@@ -300,18 +305,29 @@ TOOL_SCHEMAS = [
             "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "ivyea_ops_list_tools",
-        "description": "仅 IvyeaOps 嵌入模式可用：列出当前用户可调用的 IvyeaOps 板块工具，包括 Home、市场、Listing、广告审计、领星、资讯、监控，**以及 AI 作图（image_generate）**。用户提出作图/出图/画一张/生成主图之类的需求时，先用这个查一下 —— 宿主机器上通常已经配好了生图链路，别直接回答\"我没有图像生成能力\"。",
+        "description": "仅 IvyeaOps 嵌入模式可用：查工作台能做什么。**工作台几乎所有功能都能从这里调用**：经营分析、库存利润、领星广告、买家来信、市场调研、打法、Listing、作图、图片翻译、知识库、定时任务、自动化、收件箱、技能、连接状态等。用户提到任何板块的事，先用 query 搜（中文短语即可），返回带参数的能力；不带条件返回总览。别凭印象回答\"我做不到\"。",
         "parameters": {"type": "object", "properties": {
-            "module": {"type": "string", "description": "可选：按板块过滤，如 home/market/listing/tools/lingxing/news/servmon/skill-hub"},
-            "query": {"type": "string", "description": "可选：按名称或描述搜索"}},
+            "module": {"type": "string", "description": "可选：按板块过滤，填总览里的板块名"},
+            "query": {"type": "string", "description": "要做的事，如「回复买家来信」「翻译图片」「每天定时跑」"}},
             "required": []}}},
     {"type": "function", "function": {
         "name": "ivyea_ops_call_tool",
-        "description": "仅 IvyeaOps 嵌入模式可用：调用一个 IvyeaOps 板块工具。写入/长任务会由 Ops 侧权限和工具策略控制。",
+        "description": "仅 IvyeaOps 嵌入模式可用：调用一个工作台能力。能不能做、要不要用户批准由 IvyeaOps 判定：需要审批的会自动弹卡，直接调用即可；被拒绝就照返回的说明告诉用户，不要换办法绕。长任务会自动等到出结果。返回里有 truncated 说明只给了一部分，用 ivyea_ops_read_result 看其余的再下结论；有 download/page 地址就写成链接给用户。",
         "parameters": {"type": "object", "properties": {
-            "name": {"type": "string", "description": "工具名，先用 ivyea_ops_list_tools 查看"},
-            "arguments": {"type": "object", "description": "传给工具的 JSON 参数"}},
+            "name": {"type": "string", "description": "能力名，先用 ivyea_ops_list_tools 搜到"},
+            "arguments": {"type": "object", "description": "参数对象，只写目录里列出的参数"}},
             "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "ivyea_ops_read_result",
+        "description": "仅 IvyeaOps 嵌入模式可用：翻页读一份被截断的大结果（传 result_id），或取一个还在后台跑的任务的结果（传 task_id）。",
+        "parameters": {"type": "object", "properties": {
+            "result_id": {"type": "string", "description": "truncated 里给的 result_id"},
+            "path": {"type": "string", "description": "结果里的路径，如 rows 或 data.list；不填=整份"},
+            "offset": {"type": "integer", "description": "从第几行（文本则第几个字符）开始"},
+            "limit": {"type": "integer", "description": "最多取几行"},
+            "query": {"type": "string", "description": "只要包含这段文字的行"},
+            "task_id": {"type": "string", "description": "pending 时给的任务号"}},
+            "required": []}}},
     {"type": "function", "function": {
         "name": "dispatch_subagent",
         "description": "派一个只读子 agent 做聚焦调研/探索，返回其结论摘要。用 role 选分工（默认通用调研）。子 agent 只能用只读工具、不能写、不能执行命令、不能再派子 agent、步数受限，且有自己的预算不吃主线额度。需要并行铺开多角度调研、或把一段独立的查证任务委派出去时用它，避免主线上下文被探索细节塞满。同一步里可以派多个不同角色并行。",
@@ -752,82 +768,19 @@ def _t_rollback(args: dict, ctx: ToolContext) -> str:
 
 
 def _ops_bridge_request(ctx: ToolContext, path: str, payload: dict[str, Any], timeout: float = 80.0) -> dict[str, Any]:
-    bridge = ctx.ops_bridge if isinstance(ctx.ops_bridge, dict) else {}
-    base_url = str(bridge.get("base_url") or "").strip().rstrip("/")
-    token = str(bridge.get("token") or "").strip()
-    if not base_url or not token:
-        return {
-            "ok": False,
-            "error": "ops_bridge_unavailable",
-            "detail": "当前对话没有连接 IvyeaOps 工具桥。请在 IvyeaOps 右下角 IvyeaAgent 对话中使用。",
-        }
-    if "://" not in base_url:
-        return {"ok": False, "error": "invalid_ops_bridge", "detail": "IvyeaOps 工具桥地址无效"}
-    url = urllib.parse.urljoin(base_url + "/", path.lstrip("/"))
-    body = dict(payload or {})
-    if ctx.ops_context and "context" not in body:
-        body["context"] = ctx.ops_context
-    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=raw,
-        method="POST",
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "IvyeaAgent-OpsBridge/1",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
-            return data if isinstance(data, dict) else {"ok": False, "error": "invalid_response", "detail": "Ops 返回非对象 JSON"}
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-        except OSError:
-            detail = str(exc.reason)
-        return {"ok": False, "error": f"HTTP {exc.code}", "detail": detail}
-    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": "ops_bridge_error", "detail": str(exc)}
+    return ops_bridge.request(ctx, path, payload, timeout=timeout)
 
 
-def _compact_json_text(data: dict[str, Any], limit: int = 14000) -> str:
-    text = json.dumps(data, ensure_ascii=False, default=str, indent=2)
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n...（结果过长，已截断）"
+def _compact_json_text(data: dict[str, Any], limit: int = 30000) -> str:
+    return ops_bridge.to_text(data, limit)
 
 
 def _t_ivyea_ops_list_tools(args: dict, ctx: ToolContext) -> str:
-    data = _ops_bridge_request(ctx, "/tools", {
-        "module": str(args.get("module") or ""),
-        "query": str(args.get("query") or ""),
-    }, timeout=20.0)
-    return _compact_json_text(data, limit=12000)
+    return ops_bridge.list_tools(ctx, str(args.get("module") or ""), str(args.get("query") or ""))
 
 
-def _ops_tool_catalog(ctx: ToolContext) -> dict[str, dict[str, Any]]:
-    """板块能力目录（name → 元数据），按 ctx 缓存一次。
-
-    目录里每条自带中文 title 和 destructive 标记，是审批卡文案和"要不要拦"的
-    判断依据。一轮里可能调好几个板块工具，没必要每次都去问一遍。
-    """
-    cached = getattr(ctx, "_ops_tool_catalog", None)
-    if cached is not None:
-        return cached
-    catalog: dict[str, dict[str, Any]] = {}
-    data = _ops_bridge_request(ctx, "/tools", {}, timeout=20.0)
-    for row in (data.get("tools") or []):
-        if isinstance(row, dict) and row.get("name"):
-            catalog[str(row["name"])] = row
-    try:
-        ctx._ops_tool_catalog = catalog          # noqa: SLF001 — 就近缓存，随 ctx 生灭
-    except Exception:  # noqa: BLE001
-        pass
-    return catalog
+def _t_ivyea_ops_read_result(args: dict, ctx: ToolContext) -> str:
+    return ops_bridge.read_result(ctx, args or {})
 
 
 #: show_image 认得的图片魔数。**按文件头判，不看扩展名** —— 扩展名是模型说了算的。
@@ -900,29 +853,15 @@ def _t_ivyea_ops_call_tool(args: dict, ctx: ToolContext) -> str:
     name = str(args.get("name") or "").strip()
     if not name:
         return "错误：需要提供工具名 name。"
-    arguments = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
-
-    # 写类板块能力（建项目、启动审计、开领星可写开关…）在**有人可问**的时候必须
-    # 先过审批。只在接了审批通道（serve 的远程确认卡）时才拦：没有通道就说明
-    # 没人能确认，此时保持既有行为不变——嵌入式对话一直是这么跑的，这里不改。
-    if ctx.perm.prompt_fn is not None:
-        meta = _ops_tool_catalog(ctx).get(name) or {}
-        if meta.get("destructive"):
-            title = str(meta.get("title") or name)
-            preview_lines = [f"调用板块能力：{title}（{name}）"]
-            for key, val in list(arguments.items())[:8]:
-                preview_lines.append(f"- {key}: {str(val)[:120]}")
-            decision = permission.request_intent(
-                {"op_type": "ops_tool_call", "tool": name},
-                "\n".join(preview_lines), ctx.perm,
-            )
-            if decision != permission.APPROVE:
-                return f"已取消：用户未批准调用板块能力「{title}」。"
-
-    payload = {"name": name, "arguments": arguments}
-    # 板块工具里有长任务（如生成市场调研/打法报告，要采集+AI合成），给宽限超时。
-    data = _ops_bridge_request(ctx, "/call", payload, timeout=300.0)
-    return _compact_json_text(data)
+    arguments = args.get("arguments")
+    if isinstance(arguments, str):                 # 有的模型把对象写成了 JSON 字符串
+        try:
+            arguments = json.loads(arguments or "{}")
+        except ValueError:
+            return "错误：arguments 不是合法的 JSON 对象。"
+    if arguments is not None and not isinstance(arguments, dict):
+        return "错误：arguments 必须是对象。"
+    return ops_bridge.call(ctx, name, arguments or {})
 
 
 def _t_ask_user_question(args: dict, ctx: ToolContext) -> str:
@@ -1020,6 +959,7 @@ _DISPATCH = {
     "show_image": _t_show_image,
     "ivyea_ops_list_tools": _t_ivyea_ops_list_tools,
     "ivyea_ops_call_tool": _t_ivyea_ops_call_tool,
+    "ivyea_ops_read_result": _t_ivyea_ops_read_result,
     **tools_general.GENERAL_DISPATCH,
 }
 
@@ -1029,6 +969,9 @@ _DISPATCH = {
 # 不在此列，避免 SQLite 跨线程或索引文件写竞争。
 PARALLEL_SAFE = {"read_file", "list_dir", "web_fetch", "web_search", "web_images", "grep", "glob",
                  "code_search", "code_symbols", "bash_output",
+                 # 纯读：查目录、翻存档结果。ivyea_ops_call_tool 不在此列 —— 它可能弹审批，
+                 # 几个线程同时弹卡会说不清用户批的是哪一张。
+                 "ivyea_ops_list_tools", "ivyea_ops_read_result",
                  # 子 agent 只读且各自独立 sub_ctx/messages/PermissionState，可并行 fan-out。
                  # 前提：provider 实例无共享可变状态（openai_compat/anthropic/gemini 均为
                  # 每次调用独立请求）；若未来接入带会话状态的 provider 需复查。
@@ -1040,6 +983,20 @@ class ToolResult:
     ok: bool
     text: str
     error: str = ""   # 完整 traceback，仅用于 trace/调试，不回灌给模型
+
+
+#: 统一的兜底上限。各工具有自己的截断，这里防的是漏网的（新工具、第三方 MCP）。
+_RESULT_HARD_MAX = 40000
+
+
+def _fit_result(text: Any, ctx: ToolContext) -> str:
+    """超长结果落盘，只回开头 + 文件路径，让模型按需 read_file 续读。"""
+    text = text if isinstance(text, str) else str(text)
+    if len(text) <= _RESULT_HARD_MAX:
+        return text
+    path = tools_general._spill_output(ctx, text)
+    tail = f"全文已存：{path}，用 read_file 的 offset/limit 接着读。" if path else "全文太长，请缩小范围再取。"
+    return text[:_RESULT_HARD_MAX // 2] + f"\n…（结果共 {len(text)} 字，以上是开头。{tail}）"
 
 
 def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
@@ -1059,7 +1016,7 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         if not allowed:
             return ToolResult(False, f"pre_tool_use hook 拒绝：{reason}")
     try:
-        res = ToolResult(True, fn(args or {}, ctx))
+        res = ToolResult(True, _fit_result(fn(args or {}, ctx), ctx))
     except Exception as e:  # noqa: BLE001
         res = ToolResult(False, f"工具 {name} 执行出错：{e}", error=traceback.format_exc())
     if hooks.enabled():

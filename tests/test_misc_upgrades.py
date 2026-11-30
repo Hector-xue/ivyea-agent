@@ -14,12 +14,12 @@ def test_run_command_long_output_spilled_to_disk(ivyea_home):
     from ivyea_agent.agent_tools import ToolContext
     from ivyea_agent.permission import PermissionState
     ctx = ToolContext(perm=PermissionState(accept_edits=True), session_id="sid-spill")
-    out = tg.t_run_command({"command": "python3 -c \"print('x' * 9000)\""}, ctx)
+    out = tg.t_run_command({"command": "python3 -c \"print('x' * 90000)\""}, ctx)
     assert "已截断" in out and "完整输出已保存" in out
     path = out.split("完整输出已保存：")[1].split("，")[0]
     with open(path, encoding="utf-8") as fh:
         full = fh.read()
-    assert full.count("x") == 9000            # 全量在盘上
+    assert full.count("x") == 90000            # 全量在盘上
     assert "sid-spill" in path                # 按会话分目录
 
 

@@ -11,8 +11,22 @@ from typing import Optional
 from . import config, transcript
 
 # 默认主动自动压缩（对标 Claude Code）：prompt tokens 越过软阈值即在轮后压缩历史，
-# 压缩时给提示。/compact auto off 可关。小上下文模型可 config set compact_at_tokens 调低。
+# 压缩时给提示。/compact auto off 可关。config set compact_at_tokens 可写死一个数。
+#
+# 不写死时按模型窗口的比例算（见 compact_threshold）。DEFAULT_COMPACT_AT 是**下限之外的
+# 兜底**：查不到窗口时用它，与以前行为一致。
 DEFAULT_COMPACT_AT = 96000
+#: 占窗口多少就压。上限防的是"窗口 1M、拖到 80 万才压"：那时每一步都要重发几十万
+#: token，又慢又贵，而且模型在这么长的上下文里早就开始漏看了。
+COMPACT_RATIO = 0.75
+COMPACT_MAX = 320_000
+#: 占窗口多少就先清旧的工具结果（比整段摘要便宜得多，也不丢结论）。
+CLEAR_RATIO = 0.5
+CLEAR_MAX = 160_000
+#: 最近这么多条工具结果永远不清；比这短的不值得清。
+CLEAR_KEEP_RECENT = 12
+CLEAR_MIN_CHARS = 1500
+CLEARED_MARK = "[旧的工具结果已清理以节省上下文"
 DEFAULT_AUTO_COMPACT = True
 # 轮内硬上限：无论是否开自动压缩，估算 token 越过它就强制压缩以防请求溢出报错。
 # 这是“防崩”而非“省钱”，所以默认开启、阈值取得很高，正常长任务不会触发。
@@ -29,7 +43,14 @@ DEFAULT_KEEP_RECENT = 6
 # 判据必须是"这次能压掉多少"，不是"现在用了多少"。
 MIN_COMPACTIBLE_TOKENS = 2000
 
-_SUMMARY_SYS = "你是对话压缩器。把给定的多轮对话压缩成简洁要点，必须保留：关键事实、已做的决策、ASIN/店铺SID/具体数字、用户偏好与未完成事项。用中文分条，不要寒暄。"
+_SUMMARY_SYS = "你是对话压缩器。把给定的多轮对话压缩成简洁要点，必须保留：用户最初的要求和中途的每一次更正（原话）、关键事实与它的来源、已做的决策及理由、ASIN/店铺SID/具体数字、读过和改过的文件路径、改了什么、踩过的坑和已排除的做法、没做完的事和下一步。数字、路径、编号一律照抄，不要概括。用中文分条，不要寒暄。"
+
+
+def _head_tail(s: str, n: int) -> str:
+    """留头留尾：表头和结论一个在最前一个在最后，只留前 500 字等于丢掉结论。"""
+    if len(s) <= n:
+        return s
+    return s[: n * 2 // 3] + f"\n…（中间略 {len(s) - n} 字）…\n" + s[-n // 3:]
 
 
 def _render_history(messages: list[dict]) -> str:
@@ -42,23 +63,80 @@ def _render_history(messages: list[dict]) -> str:
         if role == "assistant" and m.get("tool_calls"):
             names = ", ".join(tc["function"]["name"] for tc in m["tool_calls"])
             parts.append(f"[助手调用工具] {names}")
-        if content:
+        if content and role != "tool":
             parts.append(f"[{role}] {content}")
         if role == "tool":
-            parts.append(f"[工具结果] {str(content)[:500]}")
+            parts.append(f"[工具结果] {_head_tail(str(content or ''), 1600)}")
     return "\n".join(parts)
 
 
 def should_compact(last_prompt_tokens: int, threshold: Optional[int] = None) -> bool:
     if not bool(config.get_setting("auto_compact", DEFAULT_AUTO_COMPACT)):
         return False
-    th = threshold if threshold is not None else int(config.get_setting("compact_at_tokens", DEFAULT_COMPACT_AT))
+    th = threshold if threshold is not None else compact_threshold()
     return last_prompt_tokens > th
+
+
+def _int_setting(key: str) -> int:
+    try:
+        return int(config.get_setting(key, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def current_window() -> int:
+    try:
+        return window_for(str(config.get_model_config().get("model") or ""))
+    except Exception:  # noqa: BLE001 —— 估阈值不能把对话带崩
+        return DEFAULT_WINDOW
+
+
+def compact_threshold() -> int:
+    """软阈值。用户写死了就听用户的；否则按窗口比例，且不低于老默认值能容下的范围。"""
+    fixed = _int_setting("compact_at_tokens")
+    if fixed > 0:
+        return fixed
+    win = current_window()
+    return max(1000, min(int(win * COMPACT_RATIO), COMPACT_MAX))
+
+
+def hard_ceiling() -> int:
+    """防溢出的硬上限：不超过窗口的 88%（留出回答的余地）。"""
+    fixed = _int_setting("compact_hard_ceiling_tokens")
+    if fixed > 0:
+        return fixed
+    return max(2000, int(current_window() * 0.88))
+
+
+def clear_threshold() -> int:
+    return max(500, min(int(current_window() * CLEAR_RATIO), CLEAR_MAX, int(compact_threshold() * 0.85)))
+
+
+def clear_old_tool_results(messages: list[dict], est_tokens: int, tool_tokens: int = 0) -> int:
+    """把较早的大块工具结果换成一行占位，返回省下的 token 估算（0 = 没动）。
+
+    **只在越过阈值时做，且一次清到位。** 每步都清一条会让每一步的前缀都变，缓存永远
+    命中不了 —— 省下的那点 token 还不够付缓存失效的钱。调用对象（assistant.tool_calls）
+    原样保留，模型知道自己查过什么，需要就重查。
+    """
+    if est_tokens + tool_tokens <= clear_threshold():
+        return 0
+    idx = [i for i, m in enumerate(messages) if m.get("role") == "tool" and isinstance(m.get("content"), str)]
+    saved = 0.0
+    for i in idx[:-CLEAR_KEEP_RECENT] if len(idx) > CLEAR_KEEP_RECENT else []:
+        body = messages[i]["content"]
+        if len(body) < CLEAR_MIN_CHARS or body.startswith(CLEARED_MARK):
+            continue
+        new = (f"{CLEARED_MARK}，原文 {len(body)} 字。开头：{' '.join(body[:160].split())}…"
+               "需要原文请重新调用同一个工具]")
+        saved += _est_text(body) - _est_text(new)
+        messages[i] = {**messages[i], "content": new}
+    return int(saved)
 
 
 def should_warn_compact(last_prompt_tokens: int, threshold: Optional[int] = None) -> bool:
     """Return True when history is long enough to suggest manual /compact."""
-    th = threshold if threshold is not None else int(config.get_setting("compact_at_tokens", DEFAULT_COMPACT_AT))
+    th = threshold if threshold is not None else compact_threshold()
     return last_prompt_tokens > th
 
 
@@ -88,8 +166,7 @@ def estimate_tokens(messages: list[dict]) -> int:
 
 def should_compact_midturn(est_tokens: int, threshold: Optional[int] = None) -> bool:
     """轮内是否该压缩：越过硬上限一律压（防溢出崩溃）；开了自动压缩则到软阈值也压。"""
-    ceiling = int(config.get_setting("compact_hard_ceiling_tokens", DEFAULT_HARD_CEILING))
-    if est_tokens > ceiling:
+    if est_tokens > hard_ceiling():
         return True
     return should_compact(est_tokens, threshold)
 
@@ -206,16 +283,30 @@ DEFAULT_WINDOW = 128_000
 # 模型 → 上下文窗口。按 id 子串匹配，长的先匹配（gpt-4.1 要先于 gpt-4）。
 # 查不到就落 DEFAULT_WINDOW —— 宁可把窗口说小（进度条偏保守），也不要凭空说成 1M。
 _WINDOW_HINTS: tuple[tuple[str, int], ...] = (
+    ("gpt-5.6", 1_050_000),
     ("gpt-4.1", 1_047_576),
     ("gpt-4o", 128_000),
     ("gpt-5", 400_000),
     ("o3", 200_000),
-    ("claude", 200_000),
+    ("claude-haiku-4", 200_000),
+    ("claude-opus-4-5", 200_000),
+    ("claude-sonnet-4-5", 200_000),
+    ("claude-sonnet-4-2", 200_000),
+    ("claude-opus-4-1", 200_000),
+    ("claude-3", 200_000),
+    ("claude", 1_000_000),
     ("gemini", 1_000_000),
+    ("kimi-k3", 1_000_000),
     ("kimi", 256_000),
     ("moonshot", 256_000),
+    ("qwen3.8", 1_000_000),
+    ("qwen3.7", 1_000_000),
     ("qwen", 128_000),
+    ("glm-5.2", 1_000_000),
+    ("glm-5.3", 1_000_000),
     ("glm", 128_000),
+    ("deepseek-flash", 1_000_000),
+    ("deepseek-v4", 1_000_000),
     ("deepseek", 128_000),
     ("llama", 128_000),
 )
@@ -230,6 +321,14 @@ def window_for(model: str) -> int:
         override = 0
     if override > 0:
         return override
+    # 服务商目录里写着的最准；表只是离线兜底
+    try:
+        from . import models as models_mod
+        live = int(models_mod.catalog_meta(str(model or "")).get("window") or 0)
+        if live > 0:
+            return live
+    except Exception:  # noqa: BLE001 —— 缓存坏了就用表
+        pass
     name = str(model or "").lower()
     for key, win in _WINDOW_HINTS:
         if key in name:
