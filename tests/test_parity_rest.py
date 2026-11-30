@@ -669,3 +669,10 @@ def test_non_streaming_calls_report_usage(monkeypatch):
 
 def test_agent_loop_is_importable():
     assert agent_loop
+
+
+@boxed
+def test_readonly_mode_can_run_tests_but_tests_cannot_write(tmp_path):
+    (tmp_path / "test_x.py").write_text("open('side.txt', 'w').write('x')\n", encoding="utf-8")
+    out = at.dispatch("run_tests", {"command": "python3 test_x.py"}, at.ToolContext(workspace=str(tmp_path), plan_mode=True))
+    assert "沙箱" in out and not (tmp_path / "side.txt").exists()

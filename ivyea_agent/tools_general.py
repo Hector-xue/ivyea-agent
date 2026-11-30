@@ -770,6 +770,12 @@ def t_code_apply_patch(args: dict, ctx) -> str:
 def t_run_tests(args: dict, ctx) -> str:
     """在工作目录跑测试命令并返回结果（执行，会弹审批）。默认 `python -m pytest`。"""
     command = (args.get("command") or "python -m pytest").strip()
+    from . import sandbox
+    box = sandbox.mode_for(ctx)
+    if box and sandbox.available() and sandbox.workspace_ok(getattr(ctx, "workspace", "") or os.getcwd()):
+        # 只读档也能跑测试：在只读、无网络的沙箱里
+        return _run(["bash", "-lc", command], {"timeout": args.get("timeout") or 120}, ctx, "run_command",
+                    "运行测试：" + command, detail={"command": command})
     ok, msg = _gate(ctx, "run_tests", "运行测试：" + command)
     if not ok:
         return msg
