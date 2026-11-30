@@ -17,7 +17,9 @@ from pathlib import Path
 
 from . import config, panels, permission, policy, progress_reporting, security
 
-_MAX_OUT = 4000          # 工具返回截断（防爆上下文）
+#: 单次工具结果上限（字符）。原来是 4000 —— 读一个稍长的文件、拉一份市场数据，
+#: 模型看到的只是开头一小截，还以为那就是全部。24000 字符约合 6~12K token。
+_MAX_OUT = 24000
 _EXEC_TIMEOUT = 30       # 执行类默认超时（秒）
 DEADEND_MARK = "⚠"       # 死胡同信号前缀（0 文件/无文件/路径错）：供 ui.tool_result 高亮 + 提示模型换策略
 _MUTATING = {"write_file", "edit_file", "run_python", "run_command"}
@@ -79,9 +81,33 @@ def _require_read(ctx, paths) -> str:
             f"请先 read_file 看真实内容、确认 old 唯一匹配，再重试本次编辑。")
 
 
+#: 能把数据送出这台机器的命令。
+_EGRESS = re.compile(r"\b(curl|wget|nc|ncat|netcat|scp|sftp|rsync|ssh|ftp|telnet|socat|git\s+push|"
+                     r"npm\s+publish|twine|gh\s|aws\s|lark-cli)\b|/dev/tcp/|https?://", re.I)
+
+
+def _outside_write_root(ctx, detail: dict | None) -> str:
+    """可写子 agent 只能写自己的克隆。返回越界的路径，没有越界返回空串。"""
+    root = str(getattr(ctx, "write_root", "") or "")
+    if not root:
+        return ""
+    base = Path(root).resolve()
+    d = detail or {}
+    for raw in [d.get("path"), *(d.get("paths") or [])]:
+        if not raw:
+            continue
+        p = Path(str(raw)).expanduser().resolve()
+        if base not in p.parents or ".git" in p.relative_to(base).parts:
+            return str(raw)
+    return ""
+
+
 def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[bool, str]:
     """写/执行前门控：计划模式拒绝；否则人工审批。返回 (放行?, 拒绝消息)。
     detail：给 policy 档无人值守判定用的结构化信息（command/path），并入 intent。"""
+    bad = _outside_write_root(ctx, detail)
+    if bad:
+        return False, f"已拦截：只能写自己的克隆，不能写 {bad}。"
     if getattr(ctx, "plan_mode", False):
         # 记一笔：这一轮有多少个写操作是被"只读"挡下的。
         # 界面上必须说得出这件事 —— 用户看到的是模型转述的"被拦截"，然后跑去
@@ -91,7 +117,19 @@ def _gate(ctx, kind: str, preview: str, detail: dict | None = None) -> tuple[boo
         return False, (f"计划模式（只读）：不执行 {kind}。这是**档位**限制，不是出错，"
                        f"也不会产生待审批项；要真做就让用户把审批档位切到「审批放行」"
                        f"或「完全放行」。现在请先把方案给出来。")
-    decision = permission.request_intent({"op_type": kind, **(detail or {})}, preview, ctx.perm)
+    intent = {"op_type": kind, **(detail or {})}
+    # 这一轮读过外部内容（网页、邮件、第三方数据）之后，放行档也不许无声地往外送东西：
+    # 外部内容里夹带的指令最想做的就是这一步。
+    if (getattr(ctx, "tainted", "") and kind in ("run_command", "run_python")
+            and _EGRESS.search(str((detail or {}).get("command") or preview))):
+        intent["force_ask"] = f"本轮读过外部内容（{ctx.tainted}），这条命令会联网，需要你确认"
+    d = detail or {}
+    if (getattr(ctx, "ops_bridge", None) and not intent.get("force_ask")
+            and policy.touches_workbench(
+                str(d.get("command") or (preview if kind == "run_python" else "")),
+                [str(d.get("path") or ""), *[str(x) for x in d.get("paths") or []]])):
+        intent["force_ask"] = "这一步会碰到工作台自己的配置、凭据或服务，需要你确认"
+    decision = permission.request_intent(intent, preview, ctx.perm)
     if decision == permission.APPROVE:
         return True, ""
     if decision == permission.ABORT:
@@ -110,7 +148,11 @@ def t_read_file(args: dict, ctx) -> str:
     if p.is_dir():
         return f"{p} 是目录，请用 list_dir。"
     try:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        from . import doc_reader
+        if p.suffix.lower() in doc_reader.SUFFIXES:
+            text = doc_reader.extract(p)
+        else:
+            text = p.read_text(encoding="utf-8", errors="replace")
     except Exception as e:  # noqa: BLE001
         return f"读取失败：{e}"
     try:
@@ -120,7 +162,7 @@ def t_read_file(args: dict, ctx) -> str:
     offset = args.get("offset")
     limit = args.get("limit")
     if offset is None and limit is None:
-        return _truncate(_with_line_numbers(text, 1))
+        return _fit_lines(text.splitlines(), 1, p.name)
     # 行区间读取：offset 从 1 开始；大文件只取一段，避免被迫用 run_command 分段读。
     lines = text.splitlines()
     total = len(lines)
@@ -128,8 +170,28 @@ def t_read_file(args: dict, ctx) -> str:
     if start > total:
         return f"（{p.name} 共 {total} 行，offset={start} 超出范围）"
     end = total if limit is None else min(total, start + max(1, int(limit)) - 1)
-    body = _with_line_numbers("\n".join(lines[start - 1:end]), start)
-    return f"（{p.name} 第 {start}–{end} 行，共 {total} 行）\n" + _truncate(body)
+    return (f"（{p.name} 第 {start}–{end} 行，共 {total} 行）\n"
+            + _fit_lines(lines[start - 1:end], start, p.name, total))
+
+
+def _fit_lines(lines: list[str], start: int, name: str, total: int | None = None) -> str:
+    """按整行给，放不下就停在行边界并说清从哪接着读 —— 不在一行中间切断。"""
+    out: list[str] = []
+    used = 0
+    for ln in lines:
+        piece = security.redact_text(ln)
+        if len(piece) > _MAX_OUT // 2:
+            piece = piece[: _MAX_OUT // 2] + f"…（本行共 {len(piece)} 字，已截短）"
+        if used + len(piece) + 8 > _MAX_OUT and out:
+            break
+        out.append(piece)
+        used += len(piece) + 8
+    body = _with_line_numbers("\n".join(out), start) if out else ""
+    if len(out) < len(lines):
+        nxt = start + len(out)
+        body += (f"\n…（已截断：{name} 共 {total or len(lines)} 行，以上到第 {nxt - 1} 行；"
+                 f"接着读用 offset={nxt}）")
+    return body
 
 
 def t_list_dir(args: dict, ctx) -> str:
@@ -152,14 +214,59 @@ def t_list_dir(args: dict, ctx) -> str:
         return f"列目录失败：{e}"
 
 
+def _refuse_internal_url(url: str, ctx) -> str:
+    """拒绝抓云主机元数据地址；嵌在 IvyeaOps 里时连本机服务也拒绝。返回拒绝文案或空串。
+
+    抓网页是自动放行的。本机上跑着好几个不带鉴权的内部服务（agent 自己的 8765 就是），
+    对话里读到的任何内容都可能诱导它去读。命令行里由本人直接使用，抓 localhost 调试
+    是正常需求，不拦。
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname or ""
+    if not host:
+        return "url 缺少主机名。"
+    try:
+        addrs = {ai[4][0].split("%")[0] for ai in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return ""                         # 解析不了就交给后面去报连接失败
+    embedded = bool(getattr(ctx, "ops_bridge", None))
+    for a in addrs:
+        try:
+            ip = ipaddress.ip_address(a)
+        except ValueError:
+            continue
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_link_local or a in ("169.254.0.23", "100.100.100.200", "fd00:ec2::254"):
+            return "已拒绝：这是云主机的元数据地址。"
+        if embedded and (ip.is_loopback or ip.is_unspecified):
+            return "已拒绝：不能从对话里访问本机内部服务。要用工作台功能请走板块能力。"
+    return ""
+
+
 def t_web_fetch(args: dict, ctx) -> str:
     url = args.get("url", "")
     if not url.startswith(("http://", "https://")):
         return "url 必须以 http(s):// 开头。"
     try:
         import httpx
-        r = httpx.get(url, timeout=30, follow_redirects=True,
-                      headers={"User-Agent": "ivyea-agent/0.2"})
+        from urllib.parse import urljoin
+        # 重定向逐跳自己走：只查第一跳的话，一个公网地址 302 到本机服务就绕过去了
+        for _ in range(8):
+            refused = _refuse_internal_url(url, ctx)
+            if refused:
+                return refused
+            r = httpx.get(url, timeout=30, follow_redirects=False,
+                          headers={"User-Agent": "ivyea-agent/0.2"})
+            loc = r.headers.get("location") if r.status_code in (301, 302, 303, 307, 308) else ""
+            if not loc:
+                break
+            url = urljoin(url, loc)
+            if not url.startswith(("http://", "https://")):
+                return "抓取失败：重定向到了不支持的地址。"
+        else:
+            return "抓取失败：重定向次数过多。"
     except Exception as e:  # noqa: BLE001
         return f"抓取失败：{e}"
     if r.status_code >= 400:
@@ -213,13 +320,17 @@ def t_web_search(args: dict, ctx) -> str:
     q = args.get("query", "")
     if not q:
         return "query 为空。"
+    from . import web_search_providers
     try:
-        rows = _search_results(q, 8)
+        rows, used, note = web_search_providers.search(q, 8)
     except Exception as e:  # noqa: BLE001
         return f"搜索失败（尽力而为）：{e}"
     if not rows:
-        return "（无结果，或搜索源受限）"
-    out = [f"  · {title}\n    {href}" for title, href in rows]
+        return "（无结果，或搜索源受限）" + (f"\n{note}" if note else "")
+    out = [f"  · {x['title']}" + (f"（{x['date']}）" if x.get("date") else "") + f"\n    {x['url']}"
+           + (f"\n    {x['snippet']}" if x.get("snippet") else "") for x in rows]
+    if note:
+        out.append(f"（{note}）")
     # 同 web_fetch 末尾那句：来源要能点。搜索结果本来就带 URL，缺的只是"写进回答"。
     out.append("（引用其中任何一条时，在回答里写成可点击的 markdown 链接 `[标题](URL)`。）")
     return "\n".join(out)
@@ -509,6 +620,8 @@ def t_grep(args: dict, ctx) -> str:
     for path in workspace.iter_files(root):
         if globs and not any(path.match(g) for g in globs):
             continue
+        if policy.is_secret_path(path):
+            continue
         try:
             raw = path.read_bytes()
         except OSError:
@@ -639,18 +752,30 @@ def t_code_apply_patch(args: dict, ctx) -> str:
     if not ok:
         return msg
     # 4) 落盘 + 跑测试
+    from . import checkpoints
+    for _p in _paths:
+        checkpoints.capture(ctx, _p)
     try:
         result = code_agent.patch_apply_loop(
             spec, root=root,
             test_command=args.get("test_command", "") or "", execute=True)
     except Exception as e:  # noqa: BLE001
         return f"补丁执行出错：{e}"
+    finally:
+        for _p in _paths:
+            checkpoints.committed(ctx, _p)
     return _truncate(code_agent.render_run(result))
 
 
 def t_run_tests(args: dict, ctx) -> str:
     """在工作目录跑测试命令并返回结果（执行，会弹审批）。默认 `python -m pytest`。"""
     command = (args.get("command") or "python -m pytest").strip()
+    from . import sandbox
+    box = sandbox.mode_for(ctx)
+    if box and sandbox.available() and sandbox.workspace_ok(getattr(ctx, "workspace", "") or os.getcwd()):
+        # 只读档也能跑测试：在只读、无网络的沙箱里
+        return _run(["bash", "-lc", command], {"timeout": args.get("timeout") or 120}, ctx, "run_command",
+                    "运行测试：" + command, detail={"command": command})
     ok, msg = _gate(ctx, "run_tests", "运行测试：" + command)
     if not ok:
         return msg
@@ -674,24 +799,33 @@ def _mcp_servers() -> dict:
     return config.load_mcp().get("mcpServers", {})
 
 
-def _mcp_run(server: str, fn):
-    """连 server → initialize → fn(client) → close。返回 (result, err_str)；任一为 None。"""
+def _mcp_run(server: str, fn, *, retry: bool = True):
+    """借连接池里的连接跑 fn(client)。返回 (result, err_str)；任一为 None。"""
+    from . import mcp_pool
     from .mcp_client import MCPClient, MCPError
     spec = _mcp_servers().get(server)
     if not spec:
         return None, f"未配置 MCP 服务器：{server}（ivyea mcp list 查看 / ivyea mcp add 添加）"
-    client = None
     try:
-        client = MCPClient(spec)
-        client.initialize()
-        return fn(client), None
+        return mcp_pool.run(server, spec, fn, MCPClient, retry=retry), None
     except MCPError as e:
         return None, f"MCP 错误（{server}）：{e}"
     except Exception as e:  # noqa: BLE001
         return None, f"MCP 调用出错（{server}）：{e}"
-    finally:
-        if client is not None:
-            client.close()
+
+
+def _mcp_tools(server: str):
+    from . import mcp_pool
+    from .mcp_client import MCPClient, MCPError
+    spec = _mcp_servers().get(server)
+    if not spec:
+        return None, f"未配置 MCP 服务器：{server}（ivyea mcp list 查看 / ivyea mcp add 添加）"
+    try:
+        return mcp_pool.tools(server, spec, MCPClient), None
+    except MCPError as e:
+        return None, f"MCP 错误（{server}）：{e}"
+    except Exception as e:  # noqa: BLE001
+        return None, f"MCP 调用出错（{server}）：{e}"
 
 
 def _mcp_targets(server: str):
@@ -717,18 +851,39 @@ def _render_mcp_content(res) -> str:
 
 
 def t_mcp_list_tools(args: dict, ctx) -> str:
-    """列出已配置 MCP 服务器的可用工具（只读）。server 省略=全部。"""
+    """列出已配置 MCP 服务器的可用工具（只读），**带参数结构**。server 省略=全部。
+
+    以前只给名字和 80 字描述，模型只能猜参数名 —— 而有的服务器对不认识的参数是静默
+    丢弃的，猜错了拿回来的是一份"看着正常"的错数据。
+    """
+    from . import mcp_pool, ops_bridge
     targets, err = _mcp_targets((args.get("server") or "").strip())
     if err:
         return err
+    query = str(args.get("query") or "").strip().lower()
+    words = [w for w in re.split(r"[\s,，、]+", query) if w]
     out = []
     for s in targets:
-        res, e = _mcp_run(s, lambda c: c.list_tools())
+        res, e = _mcp_tools(s)
         if e:
             out.append(f"[{s}] {e}")
             continue
-        lines = [f"[{s}] {len(res)} 个工具："]
-        lines += [f"  · {t.get('name')} — {(t.get('description') or '')[:80]}" for t in res]
+        spec = _mcp_servers().get(s) or {}
+        rows = res
+        if words:
+            rows = [t for t in res if any(
+                w in f"{t.get('name')} {t.get('description') or ''}".lower() for w in words)]
+        # 指定了服务器或搜索词就给完整参数；看全部服务器时工具可能上百个，先给名字
+        full = bool(words) or len(targets) == 1 or len(rows) <= 15
+        lines = [f"[{s}] {len(res)} 个工具" + (f"，匹配 {len(rows)} 个：" if words else "：")]
+        for t in rows:
+            ro = "·只读" if mcp_pool.is_readonly(spec, t) else ""
+            desc = " ".join(str(t.get("description") or "").split())
+            lines.append(f"  · {t.get('name')}{ro} — {desc[:200 if full else 80]}")
+            if full:
+                lines.append(f"    参数：{ops_bridge.render_params(t.get('inputSchema')) or '无'}")
+        if not full:
+            lines.append("  （要看参数：传 server 或 query 再列一次）")
         out.append("\n".join(lines))
     return _truncate("\n".join(out))
 
@@ -743,16 +898,38 @@ def t_mcp_call_tool(args: dict, ctx) -> str:
     if not spec:
         return f"未配置 MCP 服务器：{server}（ivyea mcp list / add）"
     arguments = args.get("arguments") or {}
-    if getattr(ctx, "plan_mode", False):
-        return f"计划模式（只读）：不调用 MCP 工具 {server}.{tool}。/approve 后再做。"
-    if not spec.get("trusted"):
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments or "{}")
+        except ValueError:
+            return "arguments 不是合法的 JSON 对象。"
+    from . import mcp_pool
+    rows, _ = _mcp_tools(server)
+    meta = next((t for t in rows or [] if t.get("name") == tool), None)
+    if rows and meta is None:
+        import difflib
+        near = difflib.get_close_matches(tool, [str(t.get("name")) for t in rows], n=3, cutoff=0.4)
+        return f"{server} 没有工具 {tool}。" + (f"你要的可能是：{'、'.join(near)}。" if near else "")
+    # 必填参数先在本地查：不少服务器缺参也回 200，数据却是空的或错的
+    need = [k for k in ((meta or {}).get("inputSchema") or {}).get("required") or []
+            if k not in arguments]
+    if need:
+        from . import ops_bridge
+        return (f"{server}.{tool} 缺必填参数：{'、'.join(need)}。参数："
+                f"{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
+    readonly = mcp_pool.is_readonly(spec, meta)
+    if getattr(ctx, "ops_readonly", False) and not readonly:
+        return f"已拦截：这里只能调声明只读的 MCP 工具，{server}.{tool} 不是。"
+    if getattr(ctx, "plan_mode", False) and not readonly:
+        return f"计划模式（只读）：不调用 MCP 工具 {server}.{tool}（它没有声明只读）。/approve 后再做。"
+    if not spec.get("trusted") and not readonly:
         preview = f"调用 MCP 工具 {server}.{tool}　参数：{json.dumps(arguments, ensure_ascii=False)[:300]}"
-        decision = permission.request_intent({"op_type": "mcp_call_tool"}, preview, ctx.perm)
+        decision = permission.request_intent({"op_type": f"mcp_call_tool:{server}.{tool}"}, preview, ctx.perm)
         if decision == permission.ABORT:
             return "用户终止。"
         if decision != permission.APPROVE:
             return f"已跳过：{preview}"
-    res, e = _mcp_run(server, lambda c: c.call_tool(tool, arguments))
+    res, e = _mcp_run(server, lambda c: c.call_tool(tool, arguments), retry=readonly)
     return e if e else _truncate(_render_mcp_content(res))
 
 
@@ -869,6 +1046,8 @@ def t_write_file(args: dict, ctx) -> str:
     ok, msg = _gate(ctx, "write_file", preview, detail={"path": str(p)})
     if not ok:
         return msg
+    from . import checkpoints
+    checkpoints.capture(ctx, p)
     try:
         before = ""
         if exists:
@@ -878,6 +1057,7 @@ def t_write_file(args: dict, ctx) -> str:
                 before = ""
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+        checkpoints.committed(ctx, p)
         _record_change(ctx, p, "overwrite" if exists else "create", before, content)
         return f"已写入 {p}（{len(content)} 字）"
     except Exception as e:  # noqa: BLE001
@@ -913,8 +1093,11 @@ def t_edit_file(args: dict, ctx) -> str:
     ok, msg = _gate(ctx, "edit_file", preview, detail={"path": str(p)})
     if not ok:
         return msg
+    from . import checkpoints
+    checkpoints.capture(ctx, p)
     try:
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
+        checkpoints.committed(ctx, p)
         # scope=fragment：这里的 diff 只是被替换的那一段，不是整文件。
         # 行号是片段内的相对行号，界面上要标明，否则会被当成文件行号去对。
         _record_change(ctx, p, "edit", old, new, scope="fragment")
@@ -1030,17 +1213,40 @@ def _scan_command_outputs(ctx, workdir: str, since: float) -> None:
 
 def _run(cmd, args, ctx, kind: str, preview: str, *, auto_ok: bool = False,
          detail: dict | None = None) -> str:
-    if not auto_ok:   # 只读命令(auto_ok)免审批，也可在计划模式下跑（本就只读）
+    from . import sandbox
+    workdir = getattr(ctx, "workspace", "") or os.getcwd()
+    box = ""
+    if kind in ("run_command", "run_python"):
+        box = sandbox.mode_for(ctx)
+        # 明确只读的命令在只读档直接跑，不进沙箱（它要能看工作目录以外的东西）
+        if box == "readonly" and auto_ok:
+            box = ""
+        if box and not sandbox.available():
+            if getattr(ctx, "sandbox", ""):
+                return "这台机器没有可用的命令沙箱，这里不能跑命令。"
+            box = ""
+        if box == "readonly" and not sandbox.workspace_ok(workdir):
+            box = ""
+    if box == "readonly":
+        # 只读文件系统 + 无网络 + 看不到别处：跑什么都改不了东西，所以不用审批。
+        # 用户写了 ask 规则的除外。
+        if getattr(ctx, "rule_ask", False):
+            return f"计划模式（只读）：按你的权限规则，{kind} 需要确认，只读档不执行。"
+    elif not auto_ok:   # 只读命令(auto_ok)免审批，也可在计划模式下跑（本就只读）
         ok, msg = _gate(ctx, kind, preview, detail=detail)
         if not ok:
             return msg
-    workdir = getattr(ctx, "workspace", "") or os.getcwd()
+    if box:
+        cmd = [*sandbox.prefix_for(box, workdir), *cmd]
     timeout = int(args.get("timeout") or _EXEC_TIMEOUT)
     # 减 1 秒：文件系统的 mtime 粒度和这里取的时间可能差一点，卡太紧会漏掉
     # 命令一开始就写出来的那个文件。宁可多扫一个也别漏。
     started = time.time() - 1.0
     try:
         proc = subprocess.run(cmd, cwd=workdir, timeout=timeout,
+                              # 沙箱里的 1 号进程就是 bwrap 自己，--clearenv 管不到它，
+                              # `cat /proc/1/environ` 读得到 —— 所以连它的环境也得是空的
+                              env=sandbox.CLEAN_ENV if box else config.child_env(),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace",
                               preexec_fn=_make_preexec(timeout))
@@ -1048,9 +1254,16 @@ def _run(cmd, args, ctx, kind: str, preview: str, *, auto_ok: bool = False,
         return f"超时（>{timeout}s）已终止。"
     except Exception as e:  # noqa: BLE001
         return f"执行失败：{e}"
-    _scan_command_outputs(ctx, workdir, started)
+    if box != "readonly":
+        _scan_command_outputs(ctx, workdir, started)
     out = proc.stdout or ""
-    head = f"[退出码 {proc.returncode}]\n"
+    head = (sandbox.NOTE[box] + "\n" if box else "") + f"[退出码 {proc.returncode}]\n"
+    if box and proc.returncode != 0 and re.search(
+            r"Read-only file system|Network is unreachable|Could not resolve|Temporary failure in name resolution|"
+            r"No such file or directory|Permission denied|只读文件系统", out):
+        head += ("（失败可能是沙箱限制造成的：" + (
+            "这里不能写文件、没有网络、看不到工作目录以外的东西。要真执行，请用户切到「审批放行」。"
+            if box == "readonly" else "只能写工作目录、看不到别处。") + "）\n")
     if not out:
         # **别只说"（无输出）"**。用户实测里，一段成功写了文件的 Python 脚本因为
         # 自己没 print，模型看到这三个字就断定"沙箱不通、复制根本没执行"，放弃了
@@ -1073,9 +1286,29 @@ _BG_PROCS: dict = {}   # bash_id -> {proc, logpath, cmd, read_pos, started}
 _BG_SEQ = [0]
 
 
+def finished_background(ctx) -> list[str]:
+    """刚结束、还没通知过主线的后台命令。有了它模型不用反复 bash_output 空轮询。"""
+    out = []
+    for bid, rec in list(_BG_PROCS.items()):
+        if rec.get("notified") or rec.get("session") != (getattr(ctx, "session_id", "") or ""):
+            continue
+        code = rec["proc"].poll()
+        if code is None:
+            continue
+        rec["notified"] = True
+        out.append(f"后台命令 {bid} 已结束（退出码 {code}）：{str(rec.get('cmd'))[:160]}。用 bash_output 看输出。")
+    return out
+
+
 def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
                     detail: dict | None = None) -> str:
     """在后台起进程，立即返回 bash_id；输出写临时日志，供 bash_output 轮询。"""
+    from . import sandbox
+    if getattr(ctx, "sandbox", ""):
+        return "沙箱里不支持后台命令，直接前台跑（可以把 timeout 调大）。"
+    _box = sandbox.mode_for(ctx)
+    if _box in ("strict", "workspace") and sandbox.available():
+        cmd = [*sandbox.prefix_for(_box, getattr(ctx, "workspace", "") or os.getcwd()), *cmd]
     if not auto_ok:
         ok, msg = _gate(ctx, "run_command", preview, detail=detail)
         if not ok:
@@ -1086,7 +1319,7 @@ def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
     bash_id = f"bg-{_BG_SEQ[0]}"
     logf = tempfile.NamedTemporaryFile(prefix=f"ivyea-{bash_id}-", suffix=".log", delete=False)
     try:
-        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(cmd, cwd=workdir, stdout=logf, stderr=subprocess.STDOUT, env=(sandbox.CLEAN_ENV if cmd and cmd[0] == "bwrap" else config.child_env()),
                                 text=True, encoding="utf-8", errors="replace",
                                 preexec_fn=_make_preexec(0) if os.name != "nt" else None)
     except Exception as e:  # noqa: BLE001
@@ -1094,7 +1327,7 @@ def _run_background(cmd, args, ctx, preview: str, *, auto_ok: bool,
         return f"后台启动失败：{e}"
     logf.close()
     _BG_PROCS[bash_id] = {"proc": proc, "logpath": logf.name,
-                          "cmd": (args.get("command") or "")[:200], "read_pos": 0}
+                          "cmd": (args.get("command") or "")[:200], "read_pos": 0, "session": getattr(ctx, "session_id", "") or ""}
     return (f"已在后台启动：bash_id={bash_id}（pid {proc.pid}）。"
             f"用 bash_output(bash_id=\"{bash_id}\") 查看输出/状态，kill_bash 终止。")
 
@@ -1164,7 +1397,9 @@ def t_run_command(args: dict, ctx) -> str:
         return f"安全策略拒绝高风险命令：{blocked}"
     import os as _os
     shell = ["cmd", "/c", command] if _os.name == "nt" else ["bash", "-lc", command]
-    auto_ok = policy.is_readonly_command(command)   # 只读命令自动放行，省去逐次审批
+    auto_ok = policy.is_readonly_command(command, str(_ws_root(ctx)))   # 只读命令自动放行，省去逐次审批
+    if auto_ok and getattr(ctx, "rule_ask", False):
+        auto_ok = False                      # 用户用规则写明了"这条要问我"
     preview = "运行命令：" + _truncate(command, 400)
     if args.get("run_in_background"):   # 长任务(dev server/watch/构建)：后台非阻塞，返回 bash_id
         return _run_background(shell, args, ctx, preview, auto_ok=auto_ok, detail={"command": command})
@@ -1180,7 +1415,7 @@ def t_todo_write(args: dict, ctx) -> str:
             st = t.get("status", "pending")
             clean.append({"content": str(t["content"]),
                           "status": st if st in progress_reporting.TODO_STATUSES else "pending"})
-    if len(clean) > 1:
+    if len(clean) > 1 and not getattr(ctx, "progress_reporting_disabled", False):
         ctx.progress_required = True
     problem = progress_reporting.validate_todo_update(ctx, clean)
     if problem:
@@ -1435,7 +1670,7 @@ def _fn(name, desc, props, required=()):
 
 
 GENERAL_TOOL_SCHEMAS = [
-    _fn("read_file", "读取本地文本文件内容（只读，自动放行）。返回带行号（行号\\t内容，仅供定位/引用，"
+    _fn("read_file", "读取本地文件内容（只读，自动放行），docx/xlsx/pptx/pdf 会自动转成文本。返回带行号（行号\\t内容，仅供定位/引用，"
         "edit_file 的 old 用真实内容不要带行号）。大文件用 offset/limit 读行区间，别用 run_command 分段读。",
         {"path": {"type": "string", "description": "文件路径，支持 ~"},
          "offset": {"type": "integer", "description": "起始行号（从 1 开始）；读大文件某段时填"},
@@ -1499,8 +1734,9 @@ GENERAL_TOOL_SCHEMAS = [
     _fn("code_repair", "解析失败测试输出，生成下一轮修复计划（可疑文件/失败摘要/重跑命令）。只读。",
         {"test_output": {"type": "string"}}, ["test_output"]),
     _fn("mcp_list_tools", "列出已配置 MCP 服务器的可用工具（只读）。server 省略=全部。先用它发现工具，再 mcp_call_tool。",
-        {"server": {"type": "string", "description": "MCP 服务器名（mcp.json 配置）；省略=全部"}}),
-    _fn("mcp_call_tool", "调用某个 MCP 服务器的工具。会弹人工审批（mcp.json 标 trusted 的服务器免审）；计划模式下拒绝。",
+        {"server": {"type": "string", "description": "MCP 服务器名（mcp.json 配置）；省略=全部"},
+         "query": {"type": "string", "description": "按名称/描述筛选，多个词任一命中；给了就返回完整参数"}}),
+    _fn("mcp_call_tool", "调用某个 MCP 服务器的工具。先看清参数再调。会弹人工审批（trusted 或声明只读的免审）；计划模式下只能调声明只读的。",
         {"server": {"type": "string"}, "tool": {"type": "string"},
          "arguments": {"type": "object", "description": "传给工具的 JSON 参数"}}, ["server", "tool"]),
     _fn("mcp_list_resources", "列出 MCP 服务器的资源（只读）。server 省略=全部。",

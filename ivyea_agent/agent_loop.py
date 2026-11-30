@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import (budget as budget_mod, config, context, evidence_ledger, goal_mode as goal_mod,
-               goal_store, knowledge, loop_guard, panels, plan_store, progress_reporting,
+               goal_store, hooks, knowledge, loop_guard, panels, plan_store, progress_reporting,
                stream_json, task_scope, thinking, traces, transcript, ui)
 from .agent_tools import (PARALLEL_SAFE, READONLY_TOOLS, TOOL_SCHEMAS, ToolContext,
                           ToolResult, dispatch_result)
@@ -65,15 +65,39 @@ def runtime_context_note(now: datetime | None = None) -> str:
     动态生成，确保始终是真实当前日期。
     """
     now = (now or datetime.now()).astimezone()
-    stamp = now.strftime("%Y-%m-%d %H:%M %Z").strip()
+    stamp = now.strftime("%Y-%m-%d %Z").strip()
     weekday = _WEEKDAY_CN[now.weekday()]
+    # **只写到"天"。** 系统提示词是缓存前缀的最开头，写到分钟等于每分钟把整段前缀
+    # （系统提示词 + 工具 + 全部历史）的缓存作废一次，每轮都按全价重算。
+    # 精确时刻由 turn_context_note 写进这一轮的用户消息末尾，前缀保持不变。
     return (
-        f"\n\n[运行环境] 当前真实日期时间：{stamp}（{weekday}）。"
+        f"\n\n[运行环境] 今天的真实日期：{stamp}（{weekday}）。"
         "凡涉及\"今天/现在/最近/最新/本周/今年\"等相对时间，一律以此为准；"
         "不要凭记忆假设年份。web_search/web_fetch 抓到的网页可能是旧闻，"
         "务必对照此日期核对时效，发现结果不在目标时间范围内时，应调整查询重搜或明确告知用户。"
         + platform_note()
     )
+
+
+#: 追加在用户消息末尾的易变信息。用的是展示端**早就在剥**的标记，新老界面都不会露出来。
+TURN_CONTEXT_MARKER = "\n\n[工程上下文]"
+
+
+def turn_context_note(ops_context: dict | None = None, now: datetime | None = None) -> str:
+    """这一刻的时间、用户正看着的页面 —— 每轮都变，所以放在最后一条消息里。"""
+    now = (now or datetime.now()).astimezone()
+    note = (f"{TURN_CONTEXT_MARKER} 现在是 {now.strftime('%Y-%m-%d %H:%M %Z').strip()}"
+            f"（{_WEEKDAY_CN[now.weekday()]}）。")
+    ctx = dict(ops_context or {})
+    board = str(ctx.get("board") or ctx.get("pathname") or "").strip()
+    if board:
+        note += f"用户当前页面：{board}。"
+    if ctx:
+        try:
+            note += "页面上下文：" + json.dumps(ctx, ensure_ascii=False, default=str)[:2000]
+        except (TypeError, ValueError):
+            pass
+    return note
 
 
 def platform_note() -> str:
@@ -560,6 +584,12 @@ def _record_tool_result(ctx: ToolContext, messages: list, tc: dict, res, duratio
                 ch.get("path", ""), ch.get("action", ""), ch.get("diff", ""),
                 ch.get("scope", "file")))
         changes.clear()
+    cards = getattr(ctx, "result_cards", None)
+    if cards:
+        for card in cards:
+            _emit_safe(emit, {"type": "result_card", "session_id": getattr(ctx, "session_id", ""),
+                              "turn_id": getattr(ctx, "turn_id", ""), "id": tc["id"], "card": card})
+        cards.clear()
     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
 
 
@@ -592,10 +622,12 @@ def _dispatch_tool_calls(ctx: ToolContext, messages: list, status: TurnStatus, t
         """
         status.record_tool_call(tc["name"])
         seq = status.tool_calls
-        narrate(ui.tool_call(tc["name"], tc.get("arguments") or {}))
+        # 结构化事件在前：界面收到第一条 step 之后就不再渲染文字叙述，反过来的话
+        # 每轮第一个工具会多出一行终端样式的英文工具名。
         _emit_safe(emit, stream_json.step_event(
             getattr(ctx, "session_id", ""), getattr(ctx, "turn_id", ""),
             tc["id"], seq, tc["name"], tc.get("arguments") or {}, "running"))
+        narrate(ui.tool_call(tc["name"], tc.get("arguments") or {}))
         return seq
 
     if parallel:
@@ -1215,6 +1247,12 @@ def _maybe_compact(messages: list, provider, step_idx: int, narrate: Callable[[s
     if step_idx == 0:
         return
     est = context.estimate_tokens(messages)
+    tools = getattr(ctx, "live_tools", None) if ctx is not None else None
+    saved = context.clear_old_tool_results(messages, est, context._tool_tokens(tools) if tools else 0)
+    if saved:
+        # 先清旧工具结果：不花模型调用、不丢结论，多数时候清完就不用摘要了
+        est = context.estimate_tokens(messages)
+        narrate(ui.message("info", f"已清理较早的工具结果，省下约 {saved} tok。"))
     if not context.should_compact_midturn(est):
         return
     # 越过阈值 ≠ 压得动。阈值被调到比 system 提示词还低时，用量永远在阈值之上，
@@ -1232,6 +1270,8 @@ def _maybe_compact(messages: list, provider, step_idx: int, narrate: Callable[[s
                 "调到 system 提示词之上（config set compact_at_tokens <n>）。",
             ))
         return
+    if hooks.enabled():
+        hooks.fire("pre_compact", {"session_id": getattr(ctx, "session_id", ""), "tokens": est})
     new, summary, usage = context.compact(messages, provider,
                                           extra_note=_plan_note(ctx) if ctx is not None else "",
                                           return_usage=True)
@@ -1251,7 +1291,9 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
     _adopt_task_plan(ctx)
     _inject_plan_note(ctx, messages)
     thinking.apply_to(provider, ctx)
-    tool_schemas = TOOL_SCHEMAS if tools is None else tools
+    # 拷一份再挂：tool_search 会往里加工具，不能加到全局那张表上
+    tool_schemas = list(TOOL_SCHEMAS if tools is None else tools)
+    ctx.live_tools = tool_schemas
     max_steps = _turn_max_steps(ctx, max_steps)
     turn_budget = budget_mod.from_settings(max_steps)
     status = TurnStatus(max_steps=max_steps, budget=turn_budget,
@@ -1269,6 +1311,8 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
             # 最后一格：跑完这一步就没了，且预算还没用完 —— 记成撞天花板，
             # 免得收尾文案把它说成"步数上限"并给出一条没用的建议。
             turn_budget.mark_ceiling()
+        if (getattr(ctx, "cancel_check", None) or (lambda: False))():
+            raise KeyboardInterrupt
         _maybe_compact(messages, provider, step_idx, narrate, ctx, status)
         status.before_model_step(step_idx, narrate)
         msg = provider.chat(messages, tools=tool_schemas)
@@ -1277,6 +1321,8 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
         if not tool_calls:
             content = msg.get("content", "") or ""
             messages.append({"role": "assistant", "content": content})
+            if _drain_background(ctx, messages, narrate, guard, wait=True):
+                continue
             fb = _verify_gate_feedback(ctx, status, narrate)
             if fb is None:
                 fb = _progress_gate_feedback(ctx, narrate)
@@ -1305,6 +1351,27 @@ def run_turn(provider: LLMProvider, ctx: ToolContext, messages: list,
 #: 是同一种东西（都是他的指令），只是到得晚一点 —— 所以它是一条真实的 user 消息，
 #: 加个前缀只为让模型知道"这是插进来的，把它并进手上的任务，别从头再来一遍"。
 INJECT_PREFIX = "[用户追加指令]"
+
+
+def _drain_background(ctx: ToolContext, messages: list, narrate: Callable[[str], None],
+                      guard=None, *, wait: bool = False) -> bool:
+    """把跑完的后台子 agent / 后台命令送回主线。wait=True：主线要收尾，先等没回来的。"""
+    from . import bg_agents, tools_general
+    session = getattr(ctx, "session_id", "") or ""
+    if wait and bg_agents.running(session):
+        narrate(ui.message("info", "等后台子 agent 回来…"))
+        bg_agents.wait_any(session, getattr(ctx, "cancel_check", None) or (lambda: False))
+    notes = bg_agents.collect(session)
+    if not wait:
+        notes += tools_general.finished_background(ctx)
+    if not notes:
+        return False
+    messages.append({"role": "user", "content": transcript.gate_text(
+        transcript.BACKGROUND_DONE, "\n" + "\n\n".join(notes)
+        + "\n\n（这是系统通知，不是用户说的话。把结论并进手上的任务继续。）")})
+    if guard is not None:
+        guard.note_new_instruction()
+    return True
 
 
 def _drain_injections(messages: list, inject_check: Callable[[], list] | None,
@@ -1382,7 +1449,9 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
     _adopt_task_plan(ctx)
     _inject_plan_note(ctx, messages)
     thinking.apply_to(provider, ctx)
-    tool_schemas = TOOL_SCHEMAS if tools is None else tools
+    # 拷一份再挂：tool_search 会往里加工具，不能加到全局那张表上
+    tool_schemas = list(TOOL_SCHEMAS if tools is None else tools)
+    ctx.live_tools = tool_schemas
     render = render or (lambda s: print(s, end="", flush=True))
     render_reasoning = render_reasoning or (lambda s: None)
     cancel_check = cancel_check or (lambda: False)
@@ -1429,6 +1498,7 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
     _ceiling = _goal_ceiling(ctx, max_steps)
     for step_idx in range(_ceiling):
         _drain_injections(messages, inject_check, on_inject, narrate, guard)
+        _drain_background(ctx, messages, narrate, guard)
         if turn_budget.exhausted() and not _goal_renew_budget(ctx, status, turn_budget,
                                                               narrate, emit):
             break
@@ -1477,6 +1547,9 @@ def run_turn_stream(provider: LLMProvider, ctx: ToolContext, messages: list,
             content = final.get("content", "") or ""
             messages.append({"role": "assistant", "content": content})
             gate = ""
+            if _drain_background(ctx, messages, narrate, guard, wait=True):
+                superseded_by = "background"
+                continue
             fb = _verify_gate_feedback(ctx, status, narrate)
             if fb is not None:
                 gate = "verify"

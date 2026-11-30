@@ -202,7 +202,8 @@ def test_destructive_board_tool_requires_approval(ivyea_home, monkeypatch, decis
         called.append(str(payload.get("name")))
         return {"ok": True, "result": "done"}
 
-    monkeypatch.setattr(agent_tools, "_ops_bridge_request", _fake_bridge)
+    from ivyea_agent import ops_bridge
+    monkeypatch.setattr(ops_bridge, "request", _fake_bridge)
 
     ctx = agent_tools.ToolContext(session_id="sid-board")
     ctx.ops_bridge = {"base_url": "http://x/api", "token": "t"}
@@ -225,7 +226,8 @@ def test_readonly_board_tool_is_not_gated(ivyea_home, monkeypatch):
                 {"name": "market_history", "title": "市场调研历史", "destructive": False}]}
         return {"ok": True, "result": "rows"}
 
-    monkeypatch.setattr(agent_tools, "_ops_bridge_request", _fake_bridge)
+    from ivyea_agent import ops_bridge
+    monkeypatch.setattr(ops_bridge, "request", _fake_bridge)
     ctx = agent_tools.ToolContext()
     ctx.ops_bridge = {"base_url": "http://x/api", "token": "t"}
     asked: list[str] = []
@@ -236,23 +238,27 @@ def test_readonly_board_tool_is_not_gated(ivyea_home, monkeypatch):
     assert asked == []
 
 
-def test_board_tool_unchanged_when_no_approval_channel(ivyea_home, monkeypatch):
-    """没有审批通道时保持既有行为：嵌入式对话一直这么跑的，这次不改它。"""
-    from ivyea_agent import agent_tools
+def test_board_write_is_refused_when_no_approval_channel(ivyea_home, monkeypatch):
+    """没有审批通道 = 没人能确认 = 不执行写操作。
+
+    这条以前写的是"保持既有行为：直接执行"，也就是把漏洞写成了契约 ——
+    只读档恰恰没有审批通道，于是只读档反而什么都拦不住。
+    """
+    from ivyea_agent import agent_tools, ops_bridge
 
     called: list[str] = []
 
     def _fake_bridge(ctx, path, payload, timeout=80.0):
         if path == "/tools":
-            raise AssertionError("没有审批通道时不该去查目录")
+            return {"ok": True, "tools": [{"name": "lingxing_operate_enable", "title": "开", "destructive": True}]}
         called.append(str(payload.get("name")))
         return {"ok": True, "result": "done"}
 
-    monkeypatch.setattr(agent_tools, "_ops_bridge_request", _fake_bridge)
+    monkeypatch.setattr(ops_bridge, "request", _fake_bridge)
     ctx = agent_tools.ToolContext()            # perm.prompt_fn 为 None
     ctx.ops_bridge = {"base_url": "http://x/api", "token": "t"}
     agent_tools._t_ivyea_ops_call_tool({"name": "lingxing_operate_enable", "arguments": {}}, ctx)
-    assert called == ["lingxing_operate_enable"]
+    assert called == []
 
 
 # ── 工作区目录（ctx.workspace）──────────────────────────────────────────────

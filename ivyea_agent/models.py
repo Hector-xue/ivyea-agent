@@ -43,12 +43,13 @@ PROVIDERS: list[dict[str, Any]] = [
         "key_env": "ANTHROPIC_API_KEY",
         "signup_url": "https://console.anthropic.com/settings/keys",
         "models": [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
             "claude-opus-4-8",
-            "claude-opus-4-7",
-            "claude-opus-4-6",
             "claude-sonnet-4-6",
             "claude-haiku-4-5",
-            "claude-sonnet-4-20250514",
         ],
         "default_model": "claude-sonnet-4-6",
         "status": "usable",
@@ -135,7 +136,7 @@ PROVIDERS: list[dict[str, Any]] = [
         "base": "https://api.deepseek.com",
         "key_env": "DEEPSEEK_API_KEY",
         "signup_url": "https://platform.deepseek.com/",
-        "models": ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-v4-flash"],
+        "models": ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash"],
         "default_model": "deepseek-chat",
         "status": "usable",
     },
@@ -726,6 +727,58 @@ def provider_matrix(*, environ: dict[str, str] | None = None) -> list[dict[str, 
     return rows
 
 
+def _catalog_meta(item: dict[str, Any]) -> dict[str, Any]:
+    """目录条目里对我们有用的：窗口、最大输出、能不能看图、单价。各家字段名不同。"""
+    def num(*keys: str) -> int:
+        for k in keys:
+            v: Any = item
+            for part in k.split("."):
+                v = v.get(part) if isinstance(v, dict) else None
+            try:
+                if v and int(v) > 0:
+                    return int(v)
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    out: dict[str, Any] = {}
+    win = num("context_window", "context_length", "max_input_tokens", "inputTokenLimit", "max_model_len")
+    if win:
+        out["window"] = win
+    mx = num("max_output_tokens", "top_provider.max_completion_tokens", "outputTokenLimit", "max_tokens")
+    if mx:
+        out["max_output"] = mx
+    mods = item.get("input_modalities") or (item.get("architecture") or {}).get("input_modalities") \
+        if isinstance(item.get("architecture") or {}, dict) else item.get("input_modalities")
+    pr = item.get("pricing")
+    if isinstance(pr, dict):
+        def usd(k: str) -> float | None:
+            try:
+                v = float(pr.get(k))
+                return v * 1_000_000 if v >= 0 else None
+            except (TypeError, ValueError):
+                return None
+        if usd("prompt") is not None:
+            out["price"] = {"input": usd("prompt"), "output": usd("completion"), "cached_input": usd("input_cache_read")}
+    if isinstance(mods, list):
+        out["vision"] = "image" in [str(m).lower() for m in mods]
+    return out
+
+
+def catalog_meta(model: str, provider: dict[str, Any] | None = None) -> dict[str, Any]:
+    """本地目录缓存里这个模型的元数据。**不联网**：估上下文时每步都要问。"""
+    cache = _load_model_cache()
+    rows = []
+    if provider:
+        rows.append(cache.get(_cache_key(provider)))
+    rows.extend(cache.values())
+    for row in rows:
+        info = ((row or {}).get("meta") or {}).get(model) if isinstance(row, dict) else None
+        if info:
+            return dict(info)
+    return {}
+
+
 def live_models_result(provider: dict[str, Any], api_key: str = "", timeout: float = 6.0) -> dict[str, Any]:
     """Fetch a provider model catalog and keep the failure reason."""
     url = (provider.get("models_url") or "").strip()
@@ -760,6 +813,7 @@ def live_models_result(provider: dict[str, Any], api_key: str = "", timeout: flo
     if not items and isinstance(data, dict):
         items = data.get("models", [])
     ids = []
+    meta: dict[str, dict[str, Any]] = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -770,12 +824,20 @@ def live_models_result(provider: dict[str, Any], api_key: str = "", timeout: flo
         if model_id.startswith("models/"):
             model_id = model_id.split("/", 1)[1]
         ids.append(model_id)
-    return {"ok": bool(ids), "models": ids, "url": url, "error": "" if ids else "model catalog returned no model ids"}
+        info = _catalog_meta(item)
+        if info:
+            meta[model_id] = info
+    return {"ok": bool(ids), "models": ids, "meta": meta, "url": url, "error": "" if ids else "model catalog returned no model ids"}
+
+
+#: 最近一次拉目录顺带拿到的元数据，按目录键存
+_LAST_META: dict[str, dict[str, Any]] = {}
 
 
 def live_models(provider: dict[str, Any], api_key: str = "", timeout: float = 6.0) -> list[str] | None:
     """Fetch a provider model catalog when it exposes a supported /models endpoint."""
     result = live_models_result(provider, api_key=api_key, timeout=timeout)
+    _LAST_META[_cache_key(provider)] = result.get("meta") or {}
     return list(result.get("models") or []) if result.get("ok") else None
 
 
@@ -829,7 +891,7 @@ def provider_models(provider: dict[str, Any], api_key: str = "", *,
         return cached_models, "cache"
     live = live_models(provider, api_key=api_key)
     if live:
-        cache[key] = {"ts": now, "models": live}
+        cache[key] = {"ts": now, "models": live, "meta": dict(_LAST_META.get(key) or {})}
         _save_model_cache(cache)
         return live, "live"
     if cached_models:
@@ -858,7 +920,7 @@ def provider_model_catalog(provider: dict[str, Any], api_key: str = "", *,
         live = live_models_result(provider, api_key=api_key)
         if live.get("ok"):
             models_out = [str(m) for m in live.get("models") or [] if m]
-            cache[key] = {"ts": now, "models": models_out}
+            cache[key] = {"ts": now, "models": models_out, "meta": live.get("meta") or {}}
             _save_model_cache(cache)
             source, error, age = "live", "", 0.0
         elif cached_models:

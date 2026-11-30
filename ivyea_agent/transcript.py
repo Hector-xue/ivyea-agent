@@ -28,6 +28,7 @@ PROGRESS_GATE = "[汇报门禁]"            # progress_reporting.completion_feed
 CRITIQUE_GATE = "[收尾自查]"            # agent_loop._critique_gate_feedback
 GOAL_GATE = "[目标验收]"                # agent_loop._goal_gate_feedback（目标模式）
 VERIFY_GATE = "⚠ 完成前自验证发现问题"   # verify.gate 的反馈首行
+BACKGROUND_DONE = "[后台任务完成]"       # agent_loop._drain_background
 COMPACT_SUMMARY = "[此前对话摘要，请据此继续]"   # context.compact 压缩后的摘要
 
 _USER_MARKERS: tuple[str, ...] = (
@@ -37,6 +38,7 @@ _USER_MARKERS: tuple[str, ...] = (
     CRITIQUE_GATE,
     GOAL_GATE,
     VERIFY_GATE,
+    BACKGROUND_DONE,
     COMPACT_SUMMARY,
 )
 
@@ -65,6 +67,20 @@ def _text_of(content: Any) -> str:
     return ""
 
 
+#: 追加在用户消息末尾的"此刻"信息（agent_loop.turn_context_note）。模型要看，人不用看。
+TURN_CONTEXT = "\n\n[工程上下文] 现在是 "
+
+
+def _cut_turn_context(content: Any) -> Any:
+    if isinstance(content, str):
+        return content.split(TURN_CONTEXT, 1)[0] if TURN_CONTEXT in content else content
+    if isinstance(content, list):
+        return [{**p, "text": p["text"].split(TURN_CONTEXT, 1)[0]}
+                if isinstance(p, dict) and isinstance(p.get("text"), str) and TURN_CONTEXT in p["text"] else p
+                for p in content]
+    return content
+
+
 def is_injected_user_message(content: Any) -> bool:
     """这条 user 消息是主循环注回的，不是用户打的字。"""
     return _text_of(content).lstrip().startswith(_USER_MARKERS)
@@ -90,6 +106,10 @@ def strip_injected(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if role == "assistant" and _text_of(content).strip() == COMPACT_ACK:
             continue
+        if role == "user":
+            cut = _cut_turn_context(content)
+            if cut is not content:
+                msg = {**msg, "content": cut}
         out.append(msg)
     return out
 

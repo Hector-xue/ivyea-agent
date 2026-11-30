@@ -19,7 +19,7 @@ def test_run_turn_stream_passes_custom_tools(ivyea_home):
     msgs = [{"role": "system", "content": "x"}, {"role": "user", "content": "hi"}]
     agent_loop.run_turn_stream(_P(), ctx, msgs, render=lambda s: None,
                                narrate=lambda s: None, tools=subset)
-    assert seen["tools"] is subset
+    assert seen["tools"] == subset and seen["tools"] is not subset   # 拷一份：tool_search 会往里加
 
 
 def test_dispatch_subagent_is_parallel_safe(ivyea_home):

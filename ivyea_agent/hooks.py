@@ -1,7 +1,8 @@
 """用户钩子（对标 Claude Code hooks，轻量版）。
 
 ~/.ivyea/hooks.json 配置在事件上运行的 shell 命令，opt-in：没有该文件就零开销。
-事件：user_prompt / session_start / session_end / pre_tool_use / post_tool_use / stop。
+事件：user_prompt / session_start / session_end / pre_tool_use / post_tool_use / post_tool_failure /
+stop / pre_compact / post_compact / subagent_start / subagent_stop / permission_request。
 条目两种写法（可混用）：
   "user_prompt": ["notify.sh"]                                    ← 字符串：整事件都跑
   "pre_tool_use": [{"matcher": "run_command|write_file",
@@ -28,8 +29,9 @@ from . import config, subproc_env
 _TIMEOUT = 15
 _TIMEOUT_MAX = 60
 VALID_EVENTS = {"user_prompt", "session_start", "session_end",
-                "pre_tool_use", "post_tool_use", "stop"}
-_TOOL_EVENTS = {"pre_tool_use", "post_tool_use"}
+                "pre_tool_use", "post_tool_use", "post_tool_failure", "stop",
+                "pre_compact", "post_compact", "subagent_start", "subagent_stop", "permission_request"}
+_TOOL_EVENTS = {"pre_tool_use", "post_tool_use", "post_tool_failure"}
 
 
 def hooks_file():

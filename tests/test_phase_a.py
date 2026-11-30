@@ -104,5 +104,6 @@ def test_run_command_readonly_auto_runs(tmp_path):
 def test_run_command_write_still_gated_in_plan_mode(tmp_path):
     ctx = _ctx(tmp_path)
     ctx.plan_mode = True
-    out = tg.t_run_command({"command": "touch newfile"}, ctx)  # 非只读 → 计划模式拦
-    assert "计划模式" in out and not (tmp_path / "newfile").exists()
+    out = tg.t_run_command({"command": "touch newfile"}, ctx)
+    # 有沙箱：在只读沙箱里跑、写不进去；没有沙箱：直接拦下
+    assert ("只读" in out or "Read-only" in out) and not (tmp_path / "newfile").exists()

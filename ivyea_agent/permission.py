@@ -28,6 +28,7 @@ class PermissionState:
     accept_edits: bool = False                         # opt-in：本会话所有写操作自动放行（/auto-edit on）
     policy_auto: bool = False                          # --permission-mode policy：无人值守下按 policy.json
     #                                                    allow/deny 自动判定，不弹交互、永不 ABORT
+    rule: str = ""                                     # 当前这次调用命中的权限规则（dispatch 时填）
     prompt_fn: PromptFn | None = None                  # 非 None = 走远程审批（网页确认卡），不碰 stdin
 
 
@@ -39,6 +40,9 @@ def _ask(state: "PermissionState", title: str, body: str, options: list,
     交互输入），所以先把 edit 选项摘掉——宁可让用户取消后重新提要求，也不要
     给一个点了会卡在服务端 stdin 上的按钮。
     """
+    from . import hooks
+    if hooks.enabled():
+        hooks.fire("permission_request", {"title": title, "op_type": (meta or {}).get("op_type")})
     if state.prompt_fn is not None:
         remote_options = [o for o in options if o[0] != "edit"]
         return state.prompt_fn(title, body, remote_options, dict(meta or {}))
@@ -123,12 +127,22 @@ def request_intent(intent: dict, preview_text: str, state: PermissionState,
     if state.aborted:
         return ABORT
     op_type = intent.get("op_type", "")
-    if state.accept_edits or op_type in state.session_allow:
+    force = str(intent.get("force_ask") or "")
+    rule = intent.get("rule") or state.rule
+    if rule == "ask" and not force:
+        force = "按你的权限规则，这一步要确认"
+    if force:
+        if state.prompt_fn is None and (state.policy_auto or state.accept_edits):
+            return DENY                       # 没人可问就不做
+        preview_text = f"⚠ {force}\n{preview_text}"
+    elif rule == "allow" or state.accept_edits or op_type in state.session_allow:
         return APPROVE
     if state.policy_auto:
         return _policy_decide(intent)   # 无人值守：按 policy.json 判定，不弹交互
     has_edit = edit_fn is not None
     options = [("approve", "批准本次"), ("session", "本会话同类都批准"), ("deny", "拒绝")]
+    if force:
+        options = [o for o in options if o[0] != "session"]
     if has_edit:
         options.append(("edit", "修改"))
     options.append(("abort", "全部停止"))

@@ -41,7 +41,7 @@ def test_empty_tools_list_means_no_tools_streaming():
 def test_default_still_gets_the_full_tool_set():
     prov = _Prov()
     agent_loop.run_turn(prov, ToolContext(), [{"role": "user", "content": "hi"}])
-    assert prov.seen[0] is agent_loop.TOOL_SCHEMAS
+    assert prov.seen[0] == agent_loop.TOOL_SCHEMAS
 
 
 def test_service_payload_flag():

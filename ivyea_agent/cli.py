@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import __version__, ask as _ask_mod, config, ui
+from . import __version__, ask as _ask_mod, config, guard_level, ui
 # chat 展示层 helper 已拆到 chat_ui.py；re-export 保持 cli.X 引用与既有测试兼容。
 from .chat_ui import _is_amazon_domain, _looks_like_code_task, _LiveSpinner, _ReasoningPrinter, _StreamPrinter
 
@@ -908,6 +908,23 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         return 1 if any(not r["ok"] for r in rows) else 0
     if args.action == "env":
         return _cmd_mcp_env(args)
+    if args.action in ("login", "logout"):
+        from . import mcp_oauth, mcp_pool
+        spec = config.load_mcp().get("mcpServers", {}).get(args.name or "")
+        if not spec or not spec.get("url"):
+            print(f"用法: ivyea mcp {args.action} <名称>（只支持远程 http 服务器）", file=sys.stderr)
+            return 2
+        mcp_pool.drop(args.name)
+        if args.action == "logout":
+            print("已退出登录" if mcp_oauth.logout(spec["url"]) else "本来就没有登录")
+            return 0
+        try:
+            mcp_oauth.login(spec["url"], browser=not args.no_browser)
+        except (mcp_oauth.OAuthError, KeyboardInterrupt, EOFError) as e:
+            print(f"登录失败：{e}", file=sys.stderr)
+            return 1
+        print("登录成功")
+        return 0
     if args.action == "validate":
         from . import mcp_write
         if not args.name:
@@ -1900,7 +1917,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     profile_context = profiles.context_text(profiles.resolve(asin=getattr(args, "asin", "") or ""), label=profile_key)
 
     def _sys_msg() -> dict:
-        content = agent_loop.SYSTEM_PROMPT + agent_loop.runtime_context_note()
+        content = (guard_level.system_prompt(agent_loop.SYSTEM_PROMPT, guard_level.apply(ctx))
+                   + agent_loop.runtime_context_note())
         if ctx.plan_mode:
             content += agent_loop.PLAN_NOTE
         if ctx.goal_mode:
@@ -2046,7 +2064,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         used = _ui["ctx"] or ctx_mod.estimate_tokens(messages)
         if not used:
             return ""
-        limit = int(cfg.get_setting("compact_at_tokens", ctx_mod.DEFAULT_COMPACT_AT))
+        limit = ctx_mod.compact_threshold()
         pct = min(100, round(used * 100 / max(1, limit)))
         n = 10
         filled = min(n, round(pct * n / 100))
@@ -2224,7 +2242,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         nonlocal messages
         if line in ("/compact auto", "/compact auto status"):
             state = "开启" if bool(cfg.get_setting("auto_compact", ctx_mod.DEFAULT_AUTO_COMPACT)) else "关闭"
-            th = int(cfg.get_setting("compact_at_tokens", ctx_mod.DEFAULT_COMPACT_AT))
+            th = ctx_mod.compact_threshold()
             print(ui.message("info", f"自动压缩：{state} · 阈值 {th} prompt tokens")); return True
         if line in ("/compact auto on", "/compact auto off"):
             enabled = line.endswith(" on")
@@ -4478,8 +4496,9 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("mcp", help="MCP 配置/自检/反向服务（add/list/remove/edit/tools/call/suggest/template/validate/doctor/serve/self-config）")
     pm.add_argument("action", choices=[
         "add", "list", "remove", "edit", "tools", "call", "suggest",
-        "template", "validate", "doctor", "serve", "self-config", "env",
+        "template", "validate", "doctor", "serve", "self-config", "env", "login", "logout",
     ])
+    pm.add_argument("--no-browser", action="store_true", help="login：不开浏览器，粘贴回调地址（服务器上用）")
     pm.add_argument("name", nargs="?", help="服务器名（remove/tools/call 需要）")
     pm.add_argument("tool", nargs="?", help="工具名（call 需要）")
     pm.add_argument("--args", help="call 的入参 JSON，如 '{\"asin\":\"B0..\"}'")

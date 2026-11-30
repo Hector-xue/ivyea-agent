@@ -54,6 +54,10 @@ def daily_limit() -> float:
 # 模型 id → {input, cached_input, output}（¥ / 1M tokens，近似值）
 # Anthropic 官方价为美元，按 ≈7.2 汇率折算（cached_input 取官方 ~0.1× 读取价）
 _PRICES: dict[str, dict[str, float]] = {
+    "deepseek-flash": {"input": 1.0, "cached_input": 0.02, "output": 2.0},
+    "claude-opus-5-5": {"input": 28.8, "cached_input": 1.44, "output": 144.0},
+    "claude-sonnet-5-5": {"input": 14.4, "cached_input": 0.72, "output": 72.0},
+    "claude-haiku-5-5": {"input": 0.72, "cached_input": 0.072, "output": 3.6},
     "deepseek-chat": {"input": 2.0, "cached_input": 0.5, "output": 8.0},
     "deepseek-reasoner": {"input": 4.0, "cached_input": 1.0, "output": 16.0},
     "claude-opus-4-8": {"input": 36.0, "cached_input": 3.6, "output": 180.0},
@@ -73,6 +77,21 @@ def _table() -> dict[str, dict[str, float]]:
 
 def price_for(model: str) -> dict[str, float]:
     t = _table()
+    ov = config.get_setting("pricing_overrides", {}) or {}
+    if isinstance(ov, dict) and model in ov:
+        return t[model]
+    # 服务商目录里有单价就用它的（OpenRouter 等给的是每 token 美元）
+    try:
+        from . import models
+        live = models.catalog_meta(model).get("price")
+        if isinstance(live, dict) and live.get("input") is not None:
+            rate = float(config.get_setting("usd_cny_rate", 7.2) or 7.2)
+            inp = float(live["input"]) * rate
+            return {"input": inp, "output": float(live.get("output") or 0) * rate,
+                    "cached_input": (float(live["cached_input"]) * rate if live.get("cached_input") is not None
+                                     else inp * 0.1)}
+    except Exception:  # noqa: BLE001 —— 估价失败退回内置表
+        pass
     return t.get(model) or t.get("default")
 
 

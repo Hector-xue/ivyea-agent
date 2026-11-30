@@ -19,12 +19,41 @@ _REASONING_MODEL_RE = re.compile(
     r"(?:^|[-_/])(o[1345](?:-|$)|reasoner|qwq|deepseek-r1|-r1(?:-|$)|glm-z|thinking)", re.I)
 
 
+#: 一次流式调用最长多久（秒）
+_STREAM_MAX = 30 * 60
+
+
 def _reasoning_effort_for(model: str, effort: str) -> str | None:
     """把思考旋钮映射成 OpenAI reasoning_effort，仅对推理型模型返回值，否则 None(不加)。
     off→minimal、low/medium/high→同名、auto→None(用模型默认)。"""
     if not _REASONING_MODEL_RE.search(model or ""):
         return None
     return {"off": "minimal", "low": "low", "medium": "medium", "high": "high"}.get(effort or "")
+
+
+def with_cache_marks(base_url: str, model: str, messages: list) -> list:
+    """OpenRouter 上的 Claude 不会自动缓存，要自己在 system 和最后一条消息上打断点。
+
+    只改拷贝；别家（DeepSeek/OpenAI 等）是自动缓存，多传字段反而可能 400，所以严格限定。
+    """
+    if "openrouter.ai" not in (base_url or "") or not str(model or "").lstrip("~").startswith("anthropic/"):
+        return messages
+    out = list(messages)
+
+    def mark(i: int) -> None:
+        c = out[i].get("content")
+        if isinstance(c, str) and c:
+            out[i] = {**out[i], "content": [{"type": "text", "text": c, "cache_control": {"type": "ephemeral"}}]}
+        elif isinstance(c, list) and c and isinstance(c[-1], dict) and c[-1].get("type") == "text":
+            out[i] = {**out[i], "content": [*c[:-1], {**c[-1], "cache_control": {"type": "ephemeral"}}]}
+
+    if out and out[0].get("role") == "system":
+        mark(0)
+    for i in range(len(out) - 1, 0, -1):
+        if out[i].get("role") in ("user", "tool") and out[i].get("content"):
+            mark(i)
+            break
+    return out
 
 
 def parse_sse(lines: Iterable[str]) -> Iterator[dict]:
@@ -41,6 +70,11 @@ def parse_sse(lines: Iterable[str]) -> Iterator[dict]:
             continue
         line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
         line = line.strip()
+        if line.startswith(":"):
+            # 保活行（": keep-alive"）。上层只在收到事件时才看"用户按停止没有"，
+            # 不吐点东西出去的话，服务商排队时停止按钮就一直不生效。
+            yield {"type": "ping"}
+            continue
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
@@ -133,7 +167,7 @@ class OpenAICompatProvider(LLMProvider):
         # 自动缓存，无需也不接受请求侧 cache 提示（不同于 Anthropic 的 cache_control）。
         # 我们保证 system 消息与 tools 在会话内稳定（见 cli._sys_msg / agent_tools.TOOL_SCHEMAS），
         # 命中率体现在 usage.prompt_cache_hit_tokens / prompt_tokens_details.cached_tokens。
-        payload = {"model": self.model, "messages": messages,
+        payload = {"model": self.model, "messages": with_cache_marks(self.base_url, self.model, messages),
                    "temperature": temperature, "stream": False}
         _eff = _reasoning_effort_for(self.model, self.reasoning_effort)
         if _eff:
@@ -151,7 +185,9 @@ class OpenAICompatProvider(LLMProvider):
             except Exception:
                 args = {}
             tool_calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
-        return {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls}
+        # 用量要带回去：非流式这条路（子 agent 走的就是它）以前不报用量，成本闸形同虚设
+        return {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls,
+                "usage": data.get("usage") or {}}
 
     def stream_chat(self, messages, tools=None, temperature=0.3, timeout=120.0):
         """流式工具调用。产出 parse_sse 的事件流（text 增量 + final）。
@@ -159,7 +195,8 @@ class OpenAICompatProvider(LLMProvider):
         if not self.base_url:
             raise LLMError("base_url 未配置")
         headers = self._headers(stream=True)
-        payload: dict[str, Any] = {"model": self.model, "messages": messages,
+        payload: dict[str, Any] = {"model": self.model,
+                                   "messages": with_cache_marks(self.base_url, self.model, messages),
                                    "temperature": temperature, "stream": True,
                                    "stream_options": {"include_usage": True}}
         _eff = _reasoning_effort_for(self.model, self.reasoning_effort)
@@ -180,8 +217,13 @@ class OpenAICompatProvider(LLMProvider):
                         last = f"HTTP {resp.status_code}: {resp.read().decode('utf-8', 'replace')[:200]}"
                         retryable = resp.status_code in _RETRYABLE
                     else:
+                        began = time.monotonic()
                         for ev in parse_sse(resp.iter_lines()):
-                            yielded = True
+                            # 保活行会让读超时永远不触发，所以另设一个总时长
+                            if time.monotonic() - began > _STREAM_MAX:
+                                raise LLMError(f"模型这一步超过 {_STREAM_MAX // 60} 分钟没有结束，已中断")
+                            # 只收到过保活的，失败了照样可以重试/换备用
+                            yielded = yielded or ev["type"] != "ping"
                             yield ev
                         return   # 流式正常结束
             except httpx.HTTPError as exc:

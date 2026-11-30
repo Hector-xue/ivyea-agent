@@ -152,8 +152,11 @@ def test_chat_run_only_executes_on_auto(ivyea_home):
 def test_window_for_known_and_unknown_models(ivyea_home):
     from ivyea_agent import context
 
-    assert context.window_for("claude-opus-4-8") == 200_000
-    assert context.window_for("deepseek-v4-pro") == 128_000
+    # 2026 年这几家都是 1M；还停在 128K/200K 会让压缩提前好几倍触发
+    assert context.window_for("claude-opus-5-5") == 1_000_000
+    assert context.window_for("claude-opus-4-5") == 200_000
+    assert context.window_for("deepseek-flash") == 1_000_000
+    assert context.window_for("deepseek-chat") == 128_000
     # 认不出来的模型给保守窗口，而不是编一个 1M
     assert context.window_for("某个自建模型") == context.DEFAULT_WINDOW
 
@@ -177,8 +180,8 @@ def test_snapshot_splits_system_tools_and_messages(ivyea_home):
     assert b["system"] > b["messages"] > 0
     assert b["tools"] > 0
     assert snap["used"] == b["system"] + b["tools"] + b["messages"]
-    assert snap["window"] == 128_000
-    assert snap["percent"] == round(snap["used"] * 100.0 / 128_000, 2)
+    assert snap["window"] == 1_000_000
+    assert snap["percent"] == round(snap["used"] * 100.0 / 1_000_000, 2)
     assert snap["estimated"] is True
 
 
@@ -211,7 +214,7 @@ def test_session_detail_carries_a_context_snapshot(ivyea_home):
     # 只取最后一轮，快照仍然要覆盖整份历史
     detail = service.chat_session_detail(sid, turns=1)["session"]
     snap = detail["context"]
-    assert snap["window"] == 128_000
+    assert snap["window"] == 1_000_000
     assert snap["breakdown"]["system"] > 0
     assert snap["breakdown"]["messages"] > 0
     assert snap["used"] == sum(snap["breakdown"].values())

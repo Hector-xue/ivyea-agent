@@ -69,6 +69,19 @@ def load_env() -> None:
         key, val = key.strip(), val.strip().strip('"').strip("'")
         if key and key not in os.environ:
             os.environ[key] = val
+            _FROM_ENV_FILE.add(key)
+
+
+#: 由 ~/.ivyea/.env 灌进来的变量名（区别于用户自己 shell 里就有的）
+_FROM_ENV_FILE: set[str] = set()
+
+
+def child_env() -> dict[str, str]:
+    """给 shell 命令 / Python 片段用的环境：去掉 agent 自己的密钥。
+
+    只去掉 .env 文件灌进来的那些。用户自己 shell 里设的照样继承 —— 他的脚本可能就靠它。
+    """
+    return {k: v for k, v in os.environ.items() if k not in _FROM_ENV_FILE}
 
 
 def load_settings() -> dict[str, Any]:
@@ -84,6 +97,10 @@ def load_settings() -> dict[str, Any]:
 def save_settings(settings: dict[str, Any]) -> None:
     ensure_dirs()
     SETTINGS_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        SETTINGS_FILE.chmod(0o600)        # 自定义视觉槽会把密钥存在这里
+    except OSError:
+        pass
 
 
 def get_setting(key: str, default: Any = None) -> Any:
@@ -197,6 +214,7 @@ def set_env_key(name: str, value: str) -> None:
     except OSError:
         pass
     os.environ[name] = value  # 当前进程即时生效
+    _FROM_ENV_FILE.add(name)
 
 
 def set_api_key(provider: str, value: str) -> None:

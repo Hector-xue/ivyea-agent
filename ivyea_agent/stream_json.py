@@ -115,7 +115,11 @@ def step_event(session_id: str, turn_id: str, call_id: str, seq: int, name: str,
     phase = "tool"
     tool = ""
     server = ""
-    if name == "mcp_call_tool":
+    if name.startswith("mcp__"):
+        from . import tool_deferral
+        phase = "mcp"
+        server, tool = tool_deferral.split_mcp(name)
+    elif name == "mcp_call_tool":
         phase = "mcp"
         server = str(args.get("server") or "")
         tool = str(args.get("tool") or "")
