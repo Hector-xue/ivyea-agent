@@ -220,6 +220,11 @@ def t_list_dir(args: dict, ctx) -> str:
         return f"列目录失败：{e}"
 
 
+#: 代理软件的 fake-ip 模式把域名解析成 198.18.0.0/15，那不是内网。逐个地址判：
+#: 同一个域名再混进一个 10.x，照样要拦
+_FAKE_IP = ("198.18.", "198.19.")
+
+
 def _refuse_internal_url(url: str, ctx) -> str:
     """拒绝抓云主机元数据地址；嵌在 IvyeaOps 里时连本机服务也拒绝。返回拒绝文案或空串。
 
@@ -238,8 +243,6 @@ def _refuse_internal_url(url: str, ctx) -> str:
     except (OSError, UnicodeError):
         return ""                         # 解析不了就交给后面去报连接失败
     embedded = bool(getattr(ctx, "ops_bridge", None))
-    # 代理软件的 fake-ip 模式会把**所有**域名解析成 198.18.x.x，那不是内网
-    fake_ip = any(a.startswith(("198.18.", "198.19.")) for a in addrs)
     private = ""
     for a in addrs:
         try:
@@ -251,7 +254,7 @@ def _refuse_internal_url(url: str, ctx) -> str:
             return "已拒绝：这是云主机的元数据地址。"
         if embedded and (ip.is_loopback or ip.is_unspecified):
             return "已拒绝：不能从对话里访问本机内部服务。要用工作台功能请走板块能力。"
-        if embedded and not fake_ip and not ip.is_global:
+        if embedded and not ip.is_global and not a.startswith(_FAKE_IP):
             private = a
     if private:
         # 局域网里可能真有用户要看的页面，所以不是一律拒绝，而是让人点头
@@ -395,11 +398,9 @@ def _public_only(request) -> None:
 
     import httpx
     addrs = {ai[4][0].split("%")[0] for ai in socket.getaddrinfo(request.url.host, None)}
-    if any(a.startswith(("198.18.", "198.19.")) for a in addrs):
-        return                            # 代理软件的 fake-ip
     for a in addrs:
         ip = ipaddress.ip_address(a)
-        if not (getattr(ip, "ipv4_mapped", None) or ip).is_global:
+        if not a.startswith(_FAKE_IP) and not (getattr(ip, "ipv4_mapped", None) or ip).is_global:
             raise httpx.RequestError(f"不抓内网地址：{a}", request=request)
 
 

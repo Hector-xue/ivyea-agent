@@ -86,10 +86,11 @@ def workspace_ok(ws: str) -> bool:
 def masks(ws: Path, dst: str = "") -> "list[str] | None":
     """工作目录（各级子目录）里的凭据文件：盖成空文件。dst：挂到沙箱里的哪个位置。
 
-    文件多到扫不完时返回 None = **别挂这个目录**。扫一半就挂上去，等于没盖。
+    文件多到扫不完、或有子目录列不出来时返回 None = **别挂这个目录**。扫一半就挂上去，等于没盖。
     """
     out, seen = [], 0
-    for root, _, files in os.walk(ws):
+    errors: list[OSError] = []           # 列不出来的子目录里照样可能有能直接打开的凭据
+    for root, _, files in os.walk(ws, onerror=errors.append):
         seen += len(files)
         if seen > _WALK_MAX:
             return None
@@ -98,7 +99,7 @@ def masks(ws: Path, dst: str = "") -> "list[str] | None":
             # 先按文件名粗筛：完整判断要 resolve，几十万个文件逐个做太慢
             if policy.maybe_secret_name(f) and policy.is_secret_path(p) and not os.path.islink(p):
                 out += ["--ro-bind", "/dev/null", os.path.join(dst, os.path.relpath(p, ws)) if dst else p]
-    return out
+    return None if errors else out
 
 
 def wrap(workspace: str, *, writable: bool = False, network: bool = False, at: str = "") -> list[str]:

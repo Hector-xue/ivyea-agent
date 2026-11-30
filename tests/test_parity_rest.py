@@ -800,3 +800,27 @@ def test_image_fetch_never_reaches_internal_services():
     finally:
         srv.shutdown()
     assert hits == []
+
+
+def test_mixed_fake_and_private_answers_are_still_private(monkeypatch):
+    import socket
+
+    import httpx
+    from ivyea_agent import tools_general
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("198.18.0.7", 0)), (0, 0, 0, "", ("10.0.0.5", 0))])
+    ro = at.ToolContext(ops_bridge={"token": "t"}, plan_mode=True)
+    assert tools_general._refuse_internal_url("http://x.example/", ro)
+    with pytest.raises(httpx.RequestError):
+        tools_general._public_only(httpx.Request("GET", "http://x.example/"))
+
+
+def test_unreadable_subtree_means_the_workspace_is_not_mounted(tmp_path, monkeypatch):
+    real = os.scandir
+    (tmp_path / "locked").mkdir()
+
+    def scan(p="."):
+        if str(p).endswith("locked"):
+            raise PermissionError(13, "no", str(p))
+        return real(p)
+    monkeypatch.setattr(os, "scandir", scan)
+    assert sandbox.masks(tmp_path) is None
