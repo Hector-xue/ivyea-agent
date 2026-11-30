@@ -1743,7 +1743,8 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
         # 好好的同一个能力，网页端从来没生效过。
         ctx.provider = provider
         text = agent_loop.run_turn(provider, ctx, messages, max_steps=(_int(payload.get("max_steps"), 0) or None),
-                                   narrate=narrate, tools=_tools_for(payload, session_id=ctx.session_id))
+                                   narrate=narrate, tools=_tools_for(payload, session_id=ctx.session_id,
+                                                    model=str(getattr(ctx, "turn_model", "") or "")))
     except LLMError as exc:
         failure = _model_failure(model_cfg, exc)
         if payload.get("persist", True):
@@ -1967,7 +1968,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
     # 等收尾再说就晚了 —— 那时候用户已经在等回答，看不看进度条都无所谓了。
     # 组工具清单可能要连 MCP（外部进程/网络），是准备阶段里最容易卡住的一步
     stage("tools", "准备可用工具")
-    turn_tools = _tools_for(payload, route, ctx.session_id)
+    turn_tools = _tools_for(payload, route, ctx.session_id, str(getattr(ctx, "turn_model", "") or ""))
     send("context", context.snapshot(messages, turn_tools, model_cfg.get("model", "")))
 
     # 自动技能匹配：serve 一直只注入知识证据、不选技能（CLI 会）。开了 auto_skill
@@ -3651,7 +3652,7 @@ def _wants_domain_context(said: str, ctx: Any = None) -> bool:
 
 
 def _tools_for(payload: dict[str, Any], route: "routing.Route | None" = None,
-               session_id: str = "") -> list | None:
+               session_id: str = "", model: str = "") -> list | None:
     """工具集：use_tools=false → 不挂任何工具（纯文本生成，模型不会绕去查工具，
     也不会在正文里夹带工具叙述）；默认 None = 全量 TOOL_SCHEMAS。
     IvyeaOps 把 agent 当文本引擎用（报告合成/JSON 抽取）时传 false。
@@ -3670,7 +3671,7 @@ def _tools_for(payload: dict[str, Any], route: "routing.Route | None" = None,
         return routing.quick_tool_schemas()
     if tool_deferral.enabled(embedded):
         from .agent_tools import TOOL_SCHEMAS
-        return tool_deferral.initial(TOOL_SCHEMAS, session_id)
+        return tool_deferral.initial(TOOL_SCHEMAS, session_id, light=guard_level.level(model) == guard_level.LIGHT)
     return None
 
 

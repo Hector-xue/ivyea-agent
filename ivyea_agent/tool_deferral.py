@@ -68,8 +68,14 @@ def _remember(session_id: str, names: list[str]) -> None:
             _loaded.popitem(last=False)
 
 
-def initial(all_tools: list[dict[str, Any]], session_id: str) -> list[dict[str, Any]]:
-    """这一轮开头挂哪些。顺序固定（常驻按原顺序，其后按载入先后），前缀才稳定。"""
+def initial(all_tools: list[dict[str, Any]], session_id: str, *, light: bool = False) -> list[dict[str, Any]]:
+    """这一轮开头挂哪些。顺序固定（常驻按原顺序，其后按载入先后），前缀才稳定。
+
+    light：能自己规划的模型不挂 progress_update。评测里一个跨板块任务它自己调了 8 次
+    阶段汇报，每次都是一次完整往返，而进展它在正文里本来就在说。
+    """
+    if light:
+        all_tools = [t for t in all_tools if _name(t) != "progress_update"]
     by_name = {_name(t): t for t in all_tools}
     out = [t for t in all_tools if _name(t) in CORE and _name(t) != "tool_search"]
     out += [by_name[n] for n in remembered(session_id) if n in by_name and n not in CORE]
