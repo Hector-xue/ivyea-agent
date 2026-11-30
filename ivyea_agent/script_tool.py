@@ -122,7 +122,7 @@ def _safe_workspace(ws: str) -> bool:
     """家目录、根目录、含凭据的目录不挂 —— 沙箱里读得到就等于能带回对话。"""
     from . import config, policy
     p = Path(ws).resolve()
-    if p in (Path("/"), Path.home().resolve()) or p == config.IVYEA_DIR.resolve():
+    if p == p.parent or p == Path.home().resolve() or p == config.IVYEA_DIR.resolve():
         return False
     if p in config.IVYEA_DIR.resolve().parents or p in (Path.home() / ".ssh").resolve().parents:
         return False

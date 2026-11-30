@@ -71,13 +71,16 @@ def workspace_ok(ws: str) -> bool:
         return False
     p = Path(ws).resolve()
     home, ivyea = Path.home().resolve(), config.IVYEA_DIR.resolve()
-    if p in (Path("/"), home, ivyea, home / ".ssh") or p in home.parents or p in ivyea.parents:
+    if p == p.parent or p in (home, ivyea, home / ".ssh") or p in home.parents or p in ivyea.parents:
         # /tmp 下的 IVYEA_HOME（测试、便携安装）不该把整个 /tmp 的子目录都判成不可用，
         # 但 ivyea 的祖先目录一律不挂
         return False
     if ivyea in p.parents:
         return p.parts[: len(ivyea.parts) + 1] == (ivyea / "worktrees").parts
-    return not any(str(p) == d or str(p).startswith(d + "/") for d in ("/etc", "/proc", "/sys", "/dev", "/run", "/boot"))
+    # 两种写法都看：macOS 上 /etc 会被 resolve 成 /private/etc
+    names = {os.path.abspath(ws), str(p), str(p).replace("/private/", "/", 1) if str(p).startswith("/private/") else str(p)}
+    return not any(n == d or n.startswith(d + "/")
+                   for n in names for d in ("/etc", "/proc", "/sys", "/dev", "/run", "/boot"))
 
 
 def _masks(ws: Path) -> list[str]:

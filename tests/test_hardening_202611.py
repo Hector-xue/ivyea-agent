@@ -373,3 +373,42 @@ def test_lingxing_token_is_bound_to_credentials(ivyea_home, monkeypatch, tmp_pat
     assert lx._load_token()["access_token"] == "旧"
     cur["id"] = "B"
     assert lx._load_token() == {}
+
+
+# ── 同一个凭据文件的其他写法 ─────────────────────────────────────────────────
+
+def test_credentials_are_matched_case_insensitively(ivyea_home):
+    assert policy.is_secret_path(config.IVYEA_DIR / ".ENV")
+    assert policy.is_secret_path(config.IVYEA_DIR / "Auth.JSON")
+
+
+@pytest.mark.parametrize("raw", [r"C:\u\.ivyea\.env::$DATA", r"C:\u\.ivyea\.env:x", r"C:\u\.ivyea\.env.", r"C:\u\.ivyea\.env ",
+                                 r"\\?\C:\u\.ivyea\.env", "/c/u/.ivyea/.env".replace("/c/", "/C/")])
+def test_windows_aliases_are_reduced_to_the_plain_name(raw):
+    assert policy._plain_name(raw, windows=True) == "C:/u/.ivyea/.env"
+
+
+def test_windows_commands_keep_their_backslashes():
+    assert policy._split_command(r'cat C:\a\.env "D:\b c\x"', windows=True) == ["cat", r"C:\a\.env", r"D:\b c\x"]
+
+
+@pytest.mark.parametrize("cmd", [r"cat %USERPROFILE%\.ivyea\.env", r"cat C:\a\.e^nv", "sort in.txt /O out.txt", "date 2020-01-01",
+                                 'cat "C:\\a'])
+def test_windows_only_tricks_are_not_readonly(cmd):
+    assert not policy.is_readonly_command(cmd, windows=True)
+
+
+@pytest.mark.parametrize("cmd", ["git status", "cat a.txt", r"ls src\app", "sort a.txt"])
+def test_ordinary_windows_commands_stay_readonly(cmd):
+    assert policy.is_readonly_command(cmd, windows=True)
+
+
+def test_drive_and_filesystem_roots_are_never_a_workspace(tmp_path):
+    from ivyea_agent import sandbox, script_tool
+    root = tmp_path.anchor
+    assert not sandbox.workspace_ok(root) and not script_tool._safe_workspace(root)
+
+
+def test_default_location_is_recognised_under_any_prefix():
+    assert policy.is_secret_path("//localhost/C$/Users/me/.ivyea/.env")
+    assert policy.is_secret_path("/mnt/backup/home/me/.ssh/id_ed25519")

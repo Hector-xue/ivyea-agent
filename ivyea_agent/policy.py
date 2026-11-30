@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os as _os
 import json
 import re
 from pathlib import Path
@@ -183,20 +184,36 @@ _SECRET_PATHS = (
     "{home}/.ssh/id_*", "{home}/.ssh/*_key", "{home}/.ssh/*.pem", "{home}/.git-credentials", "{home}/.netrc",
     "{home}/.npmrc", "{home}/.pypirc", "{home}/.aws/credentials", "{home}/.config/gh/hosts.yml",
     "{home}/.claude/.credentials.json", "{home}/.codex/auth.json", "{home}/.hermes/.env",
+    # 默认位置按尾巴认：UNC（//localhost/C$/…）、挂载点等前缀千变万化
+    "*/.ivyea/.env", "*/.ivyea/auth.json", "*/.ivyea/mcp*.json", "*/.ivyea/*token*.json", "*/.ssh/id_*",
+    "*/.git-credentials",
     "*/.master.key", "*/hub_settings.json", "*/server/.env", "/etc/shadow", "/proc/*/environ",
 )
 
 
 def is_secret_path(path: str | Path) -> bool:
     try:
-        p = Path(path).expanduser()
+        p = Path(_plain_name(str(path))).expanduser()
         cands = {p.as_posix(), p.resolve().as_posix()}
     except (OSError, RuntimeError, ValueError):
         return False
     ctx = {"ivyea": config.IVYEA_DIR.as_posix(), "home": Path.home().as_posix()}
     real = {"ivyea": config.IVYEA_DIR.resolve().as_posix(), "home": Path.home().resolve().as_posix()}
     pats = {t.format(**c) for t in _SECRET_PATHS for c in (ctx, real)}
-    return any(fnmatch.fnmatch(c, pat) for c in cands for pat in pats)
+    # 一律不分大小写：macOS / Windows 上 `.ENV` 和 `.env` 是同一个文件，resolve() 不会改回来
+    return any(fnmatch.fnmatchcase(c.lower(), pat.lower()) for c in cands for pat in pats)
+
+
+def _plain_name(path: str, windows: bool = _os.name == "nt") -> str:
+    """Windows 上同一个文件的别名写法还原成本名：`.env::$DATA`（NTFS 数据流）、`.env.`、`.env `。"""
+    if not windows:
+        return path
+    path = re.sub(r"^[\\/]{2}[?.][\\/]", "", path)                       # \\\\?\\C:\\…
+    path = re.sub(r"^/(?:cygdrive/)?([A-Za-z])(?=/)", r"\1:", path)     # Git Bash 的 /c/…
+    drive, rest = (path[:2], path[2:]) if path[1:2] == ":" else ("", path)
+    parts = re.split(r"[\\/]", rest)
+    parts = [x if x in (".", "..") else x.split(":", 1)[0].rstrip(". ") for x in parts]
+    return drive + "/".join(parts)
 
 
 #: 碰到工作台自己的配置、凭据、接口或服务的命令。板块能力那一侧的权限再严，一条能直接
@@ -244,19 +261,37 @@ def _touches_secret(args: list[str], cwd: str = "") -> bool:
     return False
 
 
-def is_readonly_command(command: str, cwd: str = "") -> bool:
-    """是否为明确只读、可自动放行的 shell 命令（保守：含任何写/链式元字符即否）。"""
+def _split_command(raw: str, windows: bool) -> list[str]:
+    """按**真正执行它的那个 shell** 的规则拆。拆不明白返回空表（= 不放行）。
+
+    Windows 走 cmd：反斜杠是路径分隔符不是转义。按 bash 规则拆会把 `C:\\x\\.env` 拆成
+    `C:x.env`，凭据检查就认不出它了。
+    """
     import shlex
+    try:
+        if not windows:
+            return shlex.split(raw)
+        # %变量% 和 ^ 会被 cmd 展开 / 吃掉，字面和真正读的文件不是一回事
+        if "%" in raw or "^" in raw or "'" in raw or "!" in raw:
+            return []
+        lex = shlex.shlex(raw, posix=True)
+        lex.whitespace_split, lex.escape, lex.quotes, lex.commenters = True, "", '"', ""
+        return list(lex)
+    except ValueError:
+        return []                        # 引号不配对，看不懂就不放行
+
+
+def is_readonly_command(command: str, cwd: str = "", windows: bool = _os.name == "nt") -> bool:
+    """是否为明确只读、可自动放行的 shell 命令（保守：含任何写/链式元字符即否）。"""
     raw = (command or "").strip()
     if not raw or _WRITE_META_RE.search(raw):
         return False
-    try:
-        parts = shlex.split(raw)
-    except ValueError:
-        return False                     # 引号不配对，看不懂就不放行
+    parts = _split_command(raw, windows)
     if not parts:
         return False
     head, args = parts[0], parts[1:]
+    if windows and ((head == "sort" and any(a.startswith("/") for a in args)) or (head == "date" and args)):
+        return False                     # cmd 的 sort /O 写文件、date 带参数是改系统日期
     if head == "git":
         if not args or args[0] not in _READONLY_GIT:
             return False
