@@ -927,6 +927,31 @@ def t_mcp_list_tools(args: dict, ctx) -> str:
     return _truncate("\n".join(out))
 
 
+def _unknown_params(arguments: dict, schema: dict) -> list:
+    """参数名对不上 schema 的，在调用前拦下来。
+
+    2026-12-03 实跑：模型照着同一服务器别的工具把 `site` 写成了 `amz_site`，Sorftime 静默丢掉它、
+    按默认站点照查照扣（那一次约 25 点），回来的是空数据，模型只好换对参数再调一次。
+    只拦两种，免得误伤只声明了部分参数的服务器：和某个声明过的参数名很像（多半是写错名）；
+    或者 schema 明说 `additionalProperties: false`。
+    """
+    import difflib
+    props = list((schema.get("properties") or {}).keys())
+    if not props or not isinstance(arguments, dict):
+        return []
+    strict = schema.get("additionalProperties") is False
+    out = []
+    for k in arguments:
+        if k in props:
+            continue
+        near = difflib.get_close_matches(str(k), props, n=1, cutoff=0.6)
+        if near:
+            out.append(f"{k}（应为 {near[0]}）")
+        elif strict:
+            out.append(str(k))
+    return out
+
+
 def t_mcp_call_tool(args: dict, ctx) -> str:
     """调用某个 MCP 服务器的工具。计划模式拒绝；trusted 服务器免审，否则人工审批。"""
     server = (args.get("server") or "").strip()
@@ -956,6 +981,11 @@ def t_mcp_call_tool(args: dict, ctx) -> str:
         from . import ops_bridge
         return (f"{server}.{tool} 缺必填参数：{'、'.join(need)}。参数："
                 f"{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
+    wrong = _unknown_params(arguments, (meta or {}).get("inputSchema") or {})
+    if wrong:
+        from . import ops_bridge
+        return (f"{server}.{tool} 不认识参数 {'；'.join(wrong)}，没有调用（不少服务器对不认识的参数静默丢弃、"
+                f"照样扣费，回来的却是错的数据）。参数：{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
     readonly = mcp_pool.is_readonly(spec, meta)
     if getattr(ctx, "ops_readonly", False) and not readonly:
         return f"已拦截：这里只能调声明只读的 MCP 工具，{server}.{tool} 不是。"
