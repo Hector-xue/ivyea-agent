@@ -201,6 +201,29 @@ def test_mcp_missing_argument_and_wrong_name_are_caught_locally(mcp):
     assert "search" in _mcp("ro", "serach", {"keyword": "a"}) and "没有工具" in _mcp("ro", "serach")
 
 
+def test_mcp_misnamed_argument_is_caught_before_the_paid_call(mcp):
+    """2026-12-03：模型把 site 写成 amz_site，Sorftime 静默丢参照扣点、回空数据。调用前就拦。"""
+    Fake.calls = []
+    orig = Fake.call_tool
+    Fake.call_tool = lambda self, name, arguments=None: (Fake.calls.append(name), orig(self, name, arguments))[1]
+    try:
+        out = _mcp("ro", "search", {"keyword": "a", "keywrd_site": "US", "keywords": "b"})
+        assert "不认识参数" in out and "keywords（应为 keyword）" in out and Fake.calls == []
+        # 和哪个参数都不像的，schema 又没说不许多给：照常调用（只声明了部分参数的服务器不误伤）
+        assert _mcp("ro", "search", {"keyword": "a", "page": 1}).startswith("search:") and Fake.calls == ["search"]
+    finally:
+        Fake.call_tool = orig
+
+
+def test_unknown_params_rules():
+    from ivyea_agent.tools_general import _unknown_params
+    schema = {"properties": {"asin": {}, "site": {}}}
+    assert _unknown_params({"asin": "B0", "amz_site": "US"}, schema) == ["amz_site（应为 site）"]
+    assert _unknown_params({"asin": "B0", "page": 1}, schema) == []
+    assert _unknown_params({"asin": "B0", "page": 1}, dict(schema, additionalProperties=False)) == ["page"]
+    assert _unknown_params({"x": 1}, {}) == []                    # 没声明参数的工具不查
+
+
 def test_mcp_approval_is_per_tool(mcp):
     asked = []
     c = at.ToolContext()
