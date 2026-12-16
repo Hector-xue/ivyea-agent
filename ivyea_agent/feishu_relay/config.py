@@ -157,3 +157,10 @@ CHAT_PREFIX = os.environ.get("CHAT_PREFIX", "")
 SESSIONS_FILE = os.path.join(STATE_DIR, "sessions.json")
 SEEN_FILE = os.path.join(STATE_DIR, "seen_messages.json")
 SEEN_MAX = int(os.environ.get("SEEN_MAX", "500"))
+
+
+def bot_hook() -> str:
+    """IvyeaOps Bot 中控的入口地址（含令牌）。agent 配置优先，环境变量 IVYEA_OPS_BOT_HOOK 兜底；没配返回空。"""
+    settings = _agent_settings()
+    val = str(settings.get("feishu_bot_hook") or "").strip()
+    return val or os.environ.get("IVYEA_OPS_BOT_HOOK", "").strip()

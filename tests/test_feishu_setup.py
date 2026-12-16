@@ -182,3 +182,13 @@ def test_send_test_without_a_target_says_so(setup_mod):
     setup_mod.configure({"app_id": "cli_a", "app_secret": "s"})
     out = setup_mod.send_test({})
     assert out["ok"] is False and "会话" in out["error"]
+
+
+def test_bot_hook_is_written_and_not_echoed(setup_mod):
+    """ops 建「飞书」触发器时推过来的 Bot 入口：写进 settings 给 relay 读；状态里只说配没配，不回显带令牌的地址。"""
+    from ivyea_agent import config
+    setup_mod.configure({"bot_hook": "http://127.0.0.1:8001/api/bot-hooks/secret-token"})
+    assert config.load_settings()["feishu_bot_hook"].endswith("secret-token")
+    st = setup_mod.status()
+    assert st["bot_hook"] == {"configured": True}
+    assert "secret-token" not in str(st)
