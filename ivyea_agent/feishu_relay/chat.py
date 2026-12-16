@@ -25,6 +25,8 @@ HELP = (
     "- `/reset` 清空本会话上下文\n"
     "- `/threshold` 查看巡检阈值；`/threshold <键> <值>` 修改；`/threshold reset [键]` 复位\n"
     "- `/operate [分钟]` 开启领星写开关（默认 120 分钟，带自动失效）\n"
+    "- `/bot <目标>` 交给 IvyeaOps 的 Bot 中控去拆任务、派人做；`/bot 列表` 看进行中的；"
+    "`/bot 回 <编号> 批准|通过|跳过|重做|回答|插话 [附言]` 处理一张卡\n"
     "- `/help` 显示这段说明\n"
     "\n改广告这类写操作走告警卡片上的「批准执行」按钮，那条路有幅度闸和回滚。"
 )
@@ -166,12 +168,33 @@ def handle_message(*, chat_id: str, sender_open_id: str, message_id: str,
         return "已清空本会话上下文。" if reset_session(chat_id) else "本会话本来就是空的。"
     if low.startswith("/threshold"):
         return _threshold_cmd(text.split()[1:])
+    if low == "/bot" or low.startswith("/bot ") or low.startswith("/bot\n"):
+        return _bot_cmd(text[4:].strip())
     if low.startswith("/operate"):
         parts = text.split()
         minutes = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 120
         return _operate_cmd(minutes, sender_open_id)
 
     return run_turn(chat_id, text)
+
+
+def _bot_cmd(rest: str) -> str:
+    """/bot …：原样转给 IvyeaOps 的 Bot 中控（地址里带令牌，ops 那边按建触发器的人的权限做）。
+
+    这里不解析命令 —— 语法只在 ops 一处（bots/hooks.parse_command），两边才不会说法不一致。
+    """
+    url = config.bot_hook()
+    if not url:
+        return ("还没接上 IvyeaOps 的 Bot 中控：在 IvyeaOps「Bot 中控台 → 自动触发」里加一个「飞书」触发器，"
+                "会自动接好。")
+    try:
+        r = httpx.post(url, json={"command": rest}, timeout=60)
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        return f"⚠️ 连不上 IvyeaOps：{type(exc).__name__}"
+    if r.status_code >= 400:
+        return f"⚠️ {data.get('detail') or data.get('error') or r.status_code}"
+    return str(data.get("text") or "好了")
 
 
 def _call_action(payload: dict):

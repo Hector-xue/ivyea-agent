@@ -44,6 +44,8 @@ _STR_FIELDS = {
     "domain": "feishu_domain",
     "chat_id": "feishu_default_chat_id",
     "webhook_url": "feishu_webhook_url",
+    # IvyeaOps Bot 中控的入口（带令牌的地址）：relay 收到 /bot … 转过去。ops 建「飞书」触发器时自动推过来
+    "bot_hook": "feishu_bot_hook",
 }
 #: 列表型配置（白名单）
 _LIST_FIELDS = {
@@ -262,6 +264,7 @@ def status(*, probe: bool = False) -> dict[str, Any]:
         },
         "chat": {"chat_id": chat_id, "configured": bool(chat_id)},
         "webhook": {"configured": bool(webhook), "url_masked": _mask(webhook, 40)},
+        "bot_hook": {"configured": bool(s.get("feishu_bot_hook"))},
         "gates": g,
         "relay": relay,
         "patrol": patrol,

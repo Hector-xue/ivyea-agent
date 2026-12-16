@@ -212,3 +212,42 @@ def test_operate_defaults_to_120(monkeypatch):
                         lambda p: seen.update(p) or (200, {"ok": True, "detail": "ok"}))
     chat.handle_message(**_msg("/operate"))
     assert seen["minutes"] == 120
+
+
+# ── /bot：转给 IvyeaOps 的 Bot 中控 ─────────────────────────────────────────
+class _Resp:
+    def __init__(self, code, data):
+        self.status_code, self._data = code, data
+
+    def json(self):
+        return self._data
+
+
+def test_bot_command_forwards_raw_text(monkeypatch):
+    sent = []
+    monkeypatch.setattr(config, "bot_hook", lambda: "http://127.0.0.1:8001/api/bot-hooks/tok")
+    monkeypatch.setattr(chat.httpx, "post", lambda url, json, timeout: sent.append((url, json)) or _Resp(200, {"text": "建好了"}))
+    monkeypatch.setattr(chat, "run_turn", lambda *a: "不该走对话")
+    assert chat.handle_message(**_msg("/bot 调研露营椅市场", mid="om_b1")) == "建好了"
+    assert sent == [("http://127.0.0.1:8001/api/bot-hooks/tok", {"command": "调研露营椅市场"})]
+    assert chat.handle_message(**_msg("/bot", mid="om_b2")) == "建好了"
+    assert sent[-1][1] == {"command": ""}
+
+
+def test_bot_command_without_hook_explains(monkeypatch):
+    monkeypatch.setattr(config, "bot_hook", lambda: "")
+    assert "飞书" in chat.handle_message(**_msg("/bot 列表", mid="om_b3"))
+
+
+def test_bot_command_shows_ops_error(monkeypatch):
+    monkeypatch.setattr(config, "bot_hook", lambda: "http://x/api/bot-hooks/tok")
+    monkeypatch.setattr(chat.httpx, "post", lambda url, json, timeout: _Resp(404, {"detail": "找不到编号 1-9 的卡"}))
+    assert "找不到编号" in chat.handle_message(**_msg("/bot 回 1-9 通过", mid="om_b4"))
+
+
+def test_bot_hook_reads_agent_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("IVYEA_HOME", str(tmp_path))
+    monkeypatch.delenv("IVYEA_OPS_BOT_HOOK", raising=False)
+    assert config.bot_hook() == ""
+    (tmp_path / "settings.json").write_text(json.dumps({"feishu_bot_hook": "http://h/tok"}), encoding="utf-8")
+    assert config.bot_hook() == "http://h/tok"
