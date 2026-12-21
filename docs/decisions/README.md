@@ -62,6 +62,7 @@ git log 记得住「改了什么」，记不住「为什么不选另一条路」
 | [0042](./0042-permissions-live-on-the-ops-side.md) | 工作台的权限由 ops 服务端判，agent 只负责弹卡 | 2026-11-30 |
 | [0043](./0043-command-sandbox-and-checkpoints.md) | 命令沙箱、可写子 agent 与按轮回退 | 2026-11-30 |
 | [0044](./0044-keepalive-pings.md) | 保活行要往上传，单次调用有总时长 | 2026-11-30 |
+| [0045](./0045-desktop-node.md) | Windows 电脑节点、逐步授权与本机剧本 | 2026-12-20 |
 
 相关的工作台侧决策见
 [IvyeaOps 的 ADR 目录](https://github.com/Hector-xue/IvyeaOps/tree/main/docs/decisions)，

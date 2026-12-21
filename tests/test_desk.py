@@ -1,0 +1,361 @@
+"""没有 Windows 也能跑的节点契约。模拟用户窗口，执行器、权限、重放、CLI 和 HTTP 走产品代码。"""
+from __future__ import annotations
+
+import copy
+import io
+import json
+from contextlib import redirect_stdout
+
+import httpx
+import pytest
+
+from ivyea_agent.desk import commands, gate, node, planner, runner, tree
+from ivyea_agent.desk.drivers.windows import StopSignal
+from ivyea_agent.desk.mcp import Server
+from ivyea_agent.desk.protocol import DriverError, Element, Window
+from ivyea_agent.desk.scripts import Library
+
+
+class Browser:
+    name = "fixture"
+
+    def __init__(self):
+        self.win = Window("17", "领星", "chrome.exe", "https://erp.lingxing.com/ads?token=SECRET")
+        self.root = Element("root", "doc", "广告", children=[
+            Element("field", "edit", "ASIN"), Element("search", "button", "查询"),
+            Element("publish", "button", "提交"), Element("payment", "button", "付款方式"),
+            Element("pw", "edit", "秘密名字", "秘密内容", password=True, children=[
+                Element("x", "text", "密码的子内容")])])
+        self.lock = self.mismatch = False
+        self.actions = []
+
+    def available(self):
+        return True, ""
+
+    def windows(self):
+        return [copy.deepcopy(self.win)]
+
+    def locked(self):
+        return self.lock
+
+    def tree(self, window, region="", max_nodes=400):
+        return copy.deepcopy(self.root)
+
+    def read(self, window, ref):
+        return copy.deepcopy(tree.find(self.root, ref))
+
+    def act(self, window, ref, action, value, takeover=False):
+        self.actions.append((ref, action, value, takeover))
+        if action == "type" and not self.mismatch:
+            tree.find(self.root, ref).value = value
+        if ref == "search":
+            self.root.children.append(Element("result", "text", "广告花费 123"))
+        return "已操作"
+
+    def keys(self, window, keys, takeover=False):
+        self.actions.append(keys)
+        return "已按键"
+
+
+def task(mode="background", goal="查 B012345678 广告"):
+    return {"type": "desk.goal", "params": {"app": "lingxing", "mode": mode, "goal": goal}}
+
+
+def brain(*steps):
+    def generate(messages):
+        yield from next(it)
+    it = iter(steps)
+    return generate
+
+
+@pytest.mark.parametrize("bad", ["click", "type 0", "scroll 1 left", 'type 1 "x', "select 1", "click 1a",
+                                  "click 1\nclick 2", "click 1 x", "type 1 \"abc\tdef\""])
+def test_malformed_commands_have_no_effect(bad):
+    with pytest.raises(commands.CommandError):
+        commands.parse(bad)
+
+
+def test_parse_and_stream():
+    assert list(planner.lines(["# 说明\ncli", "ck 3\n", "done ok"])) == ["# 说明", "click 3", "done ok"]
+    assert commands.parse('type #3 "红 色"').value == "红 色"
+    assert commands.parse("我觉得先打开窗口") is None
+
+
+def test_tree_hides_password_and_url_query():
+    d = Browser()
+    result = runner.run({"type": "desk.inspect", "params": {"app": "lingxing"}}, d, gate.Config())
+    assert result["ok"]
+    assert "密码框" in str(result)
+    assert all(s not in str(result) for s in ["SECRET", "秘密", "密码的子内容"])
+    assert not d.actions
+
+
+@pytest.mark.parametrize("url", ["https://lingxing.com.evil.test", "file://erp.lingxing.com", "http://lingxing.com",
+                                  "https://alice@erp.lingxing.com/", "https://lingxing.com:4439/", "", "https://[bad"])
+def test_enforce_allowed_web_origin(url):
+    d = Browser()
+    d.win.url = url
+    assert not runner.run(task(), d, gate.Config(), brain=brain("click 3"))["ok"]
+    assert not d.actions
+
+
+def test_empty_whitelist_is_intentional_and_bad_local_config_refuses(tmp_path):
+    file = tmp_path / "desk.json"
+    file.write_text('{"types":[]}', "utf8")
+    assert not gate.load(file).types
+    file.write_text('{', "utf8")
+    with pytest.raises(ValueError):
+        gate.load(file)
+
+
+@pytest.mark.parametrize("line", ["click 5", "click 6", "type 6 abc", "key alt+f4", "key ctrl+l", "key enter",
+                                   "click 151", "type 2 javascript:test", "type 3 test"])
+def test_never_overridden_by_approval(line):
+    d = Browser()
+    hooks = runner.Hooks(confirm=lambda s: True, local=lambda s: True)
+    assert not runner.run(task(), d, gate.Config(), hooks, brain=brain(line))["ok"]
+    assert not d.actions
+
+
+def test_approval_local_and_remote_and_timeout():
+    for remote, local in [(False, False), (False, True), (True, False), (True, True)]:
+        d = Browser()
+        events = []
+        hooks = runner.Hooks(report=events.append, confirm=lambda s: remote, local=lambda s: local)
+        result = runner.run(task(), d, gate.Config(), hooks, brain=brain("click 4", "done 好"))
+        assert result["ok"] == bool(d.actions) == (remote and local)
+        if d.actions:
+            assert events[0]["kind"] == "intent" and events[1]["risk"] == "R3"
+            assert len(events[1]["times"]) == 6
+
+
+@pytest.mark.parametrize("change", ["url", "site", "label", "value", "enabled", "lock", "closed"])
+def test_target_rechecked_after_wait(change):
+    d = Browser()
+    def switch(step):
+        if change == "url":
+            d.win.url = "https://erp.lingxing.com/other"
+        elif change == "site":
+            d.win.url = "https://untrusted.test"
+        elif change == "label":
+            d.root.children[2].name = "删除商品"
+        elif change == "value":
+            d.root.children[2].value = "other"
+        elif change == "lock":
+            d.lock = True
+        elif change == "closed":
+            d.windows = lambda: []
+        else:
+            d.root.children[2].enabled = False
+        return True
+    hooks = runner.Hooks(confirm=switch, local=lambda step: True)
+    result = runner.run(task(), d, gate.Config(), hooks, brain=brain("click 4"))
+    assert not result.get("ok") and not d.actions
+
+
+def test_stream_discard_stale_commands_and_verify_fill():
+    d = Browser()
+    def generate(messages):
+        if "广告花费" in messages[-1]["content"]:
+            yield "done 已查询\n"
+        elif "B012345678" in messages[-1]["content"].partition("当前控件")[2]:
+            yield "click 3\n"
+        else:
+            yield 'type 2 "B012345678"\nclick 4\n'
+        pytest.fail("写完一条后不应继续等待或执行旧指令")
+    result = runner.run(task(), d, gate.Config(), brain=generate)
+    assert result["ok"] and result["result"]["model_calls"] == 3
+    assert [a[0] for a in d.actions] == ["field", "search"]
+    d = Browser()
+    d.mismatch = True
+    assert "读回值" in runner.run(task(), d, gate.Config(), brain=generate)["error"]
+    assert len(d.actions) == 1
+
+
+def test_dry_run_interrupt_and_invalid_task():
+    d = Browser()
+    assert runner.run(task("dry"), d, gate.Config(), brain=brain("click 4"))["ok"]
+    assert not runner.run(task("takeover"), d, gate.Config(), brain=brain("click 3"))["ok"]
+    assert not runner.run(task(), d, gate.Config(), runner.Hooks(interrupted=lambda: True))["ok"]
+    assert not runner.run({"type": "shell"}, d, gate.Config())["ok"]
+    assert not d.actions
+    d.lock = True
+    assert runner.run(task(), d, gate.Config())["suspend"]
+    assert runner.run({"type": "desk.ping"}, d, gate.Config())["ok"]
+
+
+def test_ambiguous_window_fixed_read_and_max_steps():
+    d = Browser()
+    assert runner.run(task(goal="读取窗口"), d, gate.Config())["result"]["model_calls"] == 0
+    assert not runner.run(task(), d, gate.Config(max_steps=1), brain=brain("click 3", "click 4"))["ok"]
+    d.windows = lambda: [d.win, d.win]
+    assert "多个" in runner.run(task(), d, gate.Config(), brain=brain("click 3"))["error"]
+
+
+def test_replay_needs_human_then_zero_calls_on_new_asin(tmp_path):
+    lib = Library(tmp_path)
+    d = Browser()
+    first = runner.run(task(), d, gate.Config(), brain=brain("type 2 B012345678", "click 3", "done 好"), scripts=lib)
+    key = first["result"]["draft_script"]
+    assert lib.manage()[0]["active"] == 0
+    assert "B012345678" not in (tmp_path / (key + ".json")).read_text()
+    lib.manage(key, approve=True)
+    d = Browser()
+    second = runner.run(task(goal="查 B076543210 广告"), d, gate.Config(), brain=lambda m: pytest.fail(), scripts=lib)
+    assert second["result"]["model_calls"] == 0 and d.actions[0][2] == "B076543210"
+    assert lib.manage()[0]["success"] == 1
+    d = Browser()
+    d.root.children[1].name = "查找"
+    repair = runner.run(task(), d, gate.Config(), brain=brain("click 3", "done 修复"), scripts=lib)
+    assert repair["result"]["revision"] == 2
+    assert len(d.actions) == 2
+    assert lib.manage(key)["active"] == 1
+    assert lib.manage(key, approve=True)["active"] == 2
+    assert lib.manage(key, revision=1)["active"] == 1
+
+
+def test_replay_does_not_inherit_consent(tmp_path):
+    lib = Library(tmp_path)
+    first = runner.run(task(), Browser(), gate.Config(), runner.Hooks(confirm=lambda s: True, local=lambda s: True),
+                       brain=brain("click 4", "done 好"), scripts=lib)
+    lib.manage(first["result"]["draft_script"], approve=True)
+    d = Browser()
+    assert not runner.run(task(), d, gate.Config(), scripts=lib)["ok"] and not d.actions
+
+
+def test_mcp_snapshot_single_use_and_shared_gate(tmp_path):
+    d = Browser()
+    mcp = Server(d, gate.Config(), StopSignal(), Library(tmp_path), "background")
+    snap = mcp.call("desk_read", {"app": "lingxing"})["snapshot"]
+    with pytest.raises(DriverError):
+        mcp.call("desk_act", {"line": "click 5", "snapshot": snap})
+    with pytest.raises(ValueError):
+        mcp.call("desk_act", {"line": "click 3", "snapshot": snap})
+    assert not d.actions
+
+
+@pytest.mark.parametrize("url", ["http://example.test", "https://user:password@example.test", "ftp://localhost",
+                                  "https://ops.test?x=y", "https://ops.test\\@other", ""])
+def test_no_insecure_credentials(url):
+    with pytest.raises(ValueError):
+        node.server_url(url)
+
+
+def test_node_http_long_poll_and_cancel_before_action():
+    calls = []
+    def transport(req):
+        calls.append((req.url.path, json.loads(req.read())))
+        if req.url.path.endswith("/poll"):
+            return httpx.Response(200, json={"task": {**task(), "id": "t_" + "1" * 16}})
+        return httpx.Response(200, json={"cancel": calls[-1][1].get("body", {}).get("kind") == "intent"})
+    d = Browser()
+    with httpx.Client(base_url="https://ops.test/api/desk-node/", transport=httpx.MockTransport(transport)) as client:
+        worker = node.Node(client, d, gate.Config(), brain=brain("click 3"))
+        assert not worker.once()["ok"] and not d.actions
+    assert calls[-1][0].endswith("/finish") and not calls[-1][1]["ok"]
+
+
+def test_cli_status():
+    from ivyea_agent import cli
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert cli.main(["node", "status"]) == 0
+    assert "允许应用" in out.getvalue()
+
+
+def test_ocr_permission_is_local_opt_in_once(monkeypatch):
+    from ivyea_agent.desk import vision
+    d = Browser()
+    calls = []
+    monkeypatch.setattr(vision, "read_window", lambda *args: calls.append(True) or "一个测试词")
+    hooks = runner.Hooks(local=lambda s: True)
+    for cfg in [gate.Config(), gate.Config(vision=True)]:
+        assert not runner.run(task(), d, cfg, hooks, brain=brain("ask 读不到"))["ok"]
+    assert not calls
+    d.root.children = d.root.children[:3]
+    result = runner.run(task(), d, gate.Config(vision=True), hooks, brain=brain("ask 读不到", "done 已读取"))
+    assert result["result"]["screenshots"] == len(calls) == 1
+    assert "一个测试词" not in str(result)
+
+
+def test_cua_disabled_images_and_unique_bound_token():
+    from ivyea_agent.desk.drivers.alternatives import CuaDriver
+    from unittest.mock import Mock
+    mcp = Mock()
+    c = CuaDriver(gate.Config(), StopSignal(), mcp)
+    e = {"role": "Button", "label": "查询", "element_token": "tok", "in_web_content": True}
+    doc = {"pid": 9, "window_id": 17, "elements": [e, {**e, "in_web_content": False}]}
+    mcp.call_tool.return_value = {"structuredContent": doc}
+    assert c._token(Browser().win, 9, Element("s", "button", "查询")) == "tok"
+    assert mcp.call_tool.call_args[0][1]["include_screenshot"] is False
+    doc["elements"].append(e)
+    with pytest.raises(DriverError):
+        c._token(Browser().win, 9, Element("s", "button", "查询"))
+
+
+def test_uia_password_value_never_queried_and_background_no_mouse(monkeypatch):
+    from unittest.mock import Mock
+    from ivyea_agent.desk.drivers.uia import UIADriver
+    auto = Mock()
+    driver = UIADriver(gate.Config(), auto=auto)
+    win = Browser().win
+    c = Mock(ControlTypeName="EditControl", IsPassword=True, IsEnabled=True)
+    c.GetRuntimeId.return_value = [2, 1]
+    c.GetTopLevelControl.return_value.NativeWindowHandle = int(win.handle)
+    assert driver._element(c).password
+    c.GetPattern.assert_not_called()
+    c.IsPassword = False
+    monkeypatch.setattr(driver, "locked", lambda: False)
+    driver.refs["2.1"] = c
+    ctrl = c.GetPattern.return_value
+    ctrl.IsReadOnly = False
+    ctrl.SetValue.return_value = True
+    assert driver.act(win, "2.1", "type", "{Ctrl}A")
+    ctrl.SetValue.assert_called_once_with("{Ctrl}A", waitTime=0.08)
+    c.SetFocus.assert_not_called()
+    auto.SendKeys.assert_not_called()
+    auto.Click.assert_not_called()
+    c.GetPattern.return_value = None
+    with pytest.raises(DriverError):
+        driver.act(win, "2.1", "click")
+    c.Click.assert_not_called()
+
+
+def test_windows_missing_config_and_parameter_types():
+    d = Browser()
+    for kind in ("desk.goal", "desk.inspect", "desk.command"):
+        assert not runner.run({"type": kind, "params": {}}, d, gate.Config())["ok"]
+    for value in ("3", {}, None, True):
+        job = task()
+        job["params"]["max_steps"] = value
+        assert not runner.run(job, d, gate.Config())["ok"]
+    d.win = Window("1", "紫鸟", "other.exe", "https://lingxing.com")
+    assert gate.window_ok(gate.Config(), "ziniao", d.win)
+    assert gate.window_ok(gate.Config(), "lingxing", d.win)
+
+
+def test_fixed_read_does_not_load_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(planner, "default_brain", lambda: pytest.fail("固定命令不应启动主脑"))
+    res = runner.run(task(goal="读取表单"), Browser(), gate.Config(), scripts=Library(tmp_path))
+    assert res["ok"] and res["result"]["source"] == "固定命令"
+
+
+def test_desk_node_cli_pty():
+    import os
+    import sys
+    if os.name == "nt":
+        pytest.skip("PTY 只在 Unix 环境验证")
+    import pty
+    import subprocess
+    pyte = pytest.importorskip("pyte")
+    m, s = pty.openpty()
+    try:
+        p = subprocess.run([sys.executable, "-m", "ivyea_agent.cli", "node", "status"],
+                           stdin=s, stdout=s, stderr=s, timeout=30)
+        data = os.read(m, 8192)
+    finally:
+        os.close(m)
+        os.close(s)
+    screen = pyte.Screen(160, 20)
+    pyte.Stream(screen).feed(data.decode())
+    assert p.returncode == 0 and "电脑节点" in "\n".join(screen.display)
