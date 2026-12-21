@@ -62,3 +62,23 @@ ivyea node scripts --script 编号 --revision 1
 运行 `ivyea node bench --asin 你的十位ASIN`，按每次确认提示恢复相同起始页。对照任务为领星查广告、广告控制台停在提交前、卖家后台读编辑页。跑分禁用截图和接管，不批准提交。每项由人核对结果，记录六段耗时（毫秒）、模型调用和截图次数，文件位于本地配置目录 `desk-bench-时间.json`。跳过和未确认不计成功。可选安装 `cua-driver` 与 `freefall` 进行能力检查，缺失不影响原生驱动。
 
 另行在测试窗口检查锁屏和最小化时是否停止、切换标签后旧动作是否作废、填表后值是否保留、手动打断和双 Esc 是否有效。测试环境缺少真实 Windows 窗口时只验证协议及模拟控件，不能据此判断目标浏览器兼容性。
+
+## 可选的只读网页查询
+
+默认没有授权。优先使用卖家精灵开放接口或 Helium 10 官方 MCP。先核对 [卖家精灵](https://www.sellersprite.com/en/help/terms) 与 [Helium 10](https://www.helium10.com/terms-and-conditions/) 的使用约定。购买网页套餐本身不能证明允许自动访问。未获得网站许可时请保持关闭。
+
+取得许可后，在已配对的 Windows 电脑上安装 `.[desk,member]` 和稳定版 Edge 或 Chrome。每种站点、工具各登记一次。例子使用美国站和 Edge。
+
+```powershell
+ivyea node member --app sellersprite --site US --lookup asin --limit 10
+ivyea node member --app sellersprite --site US --lookup keyword --limit 10
+ivyea node member --app helium10 --site US --lookup asin --limit 10
+```
+
+1. 依提示输入 `ALLOW`。在独立的浏览器窗口自行登录，打开已选对站点、带一个明确查询框和按钮的工具页，只留此标签。回车核实后输入 `SAVE`。需要 Chrome 时加 `--browser chrome`。切换浏览器后需重新登记该来源的工具。当天本机额度由该来源最后一次登记设定。
+2. 启动 `ivyea node run`。在 IvyeaOps「系统配置 → 市场数据 → 按需查询与会员通道」绑定电脑、设置服务器上限并确认。一次只查一个商品或关键词。查询会打开专用窗口，请保持电脑解锁。限制按 UTC 日分别在服务器与本机计数，失败也占一次派发。
+3. 专用浏览器的登录状态留在本机 `IVYEA_HOME/member` 对应目录。保护此目录，勿共享或同步。服务器收到已登记的站点、类别和字段结果。出现验证码、登录失效、账号警告或来源不明时停止，在电脑上手动核对。暂停后需要重新授权并重新查询。
+4. 如在登记时显式追加 `--suggest-mapping`，仅在查询结果列名不匹配时允许本机配置的模型接收筛选后的列名，建议映射。先用 `ivyea node member --app sellersprite --approve` 逐个核对字段和单位，输入 `APPROVE` 后才更新本机版本。旧查询不会重试。没有列名或工具页本身变更时需重新登记。
+5. 关闭工作台授权会取消在途查询。`ivyea node member --app sellersprite --disable` 清除本机登记。可把名称换为 `helium10`。这两项操作均不会清除浏览器登录状态，需要退出时请先在专用窗口中手动登出。
+
+当前仅用离线站点样本和真实 Chrome 验证浏览器逻辑。不同会员套餐、地区、工具布局和登录流程仍需在获准的电脑上检查。见 [ADR-0048](decisions/0048-member-browser.md)。

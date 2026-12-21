@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .. import __version__
-from . import runner
+from . import member, runner
 from .drivers.windows import StopSignal
 
 
@@ -111,9 +111,11 @@ class Node:
     def info(self):
         ready, _ = self.driver.available()
         allowed = [t for t in self.cfg.types if ready or t == "desk.ping"]
+        scopes = member.scopes() if ready and platform.system() == "Windows" else []
+        allowed.extend(member.enabled_types(scopes))
         return {"platform": platform.system() + " " + platform.release(), "version": __version__,
                 "drivers": [self.driver.name] if ready else [], "apps": list(self.cfg.apps),
-                "types": allowed, "locked": self.driver.locked() if ready else False}
+                "types": allowed, "member_scopes": scopes, "locked": self.driver.locked() if ready else False}
 
     def hello(self):
         info = self.info()
@@ -168,7 +170,18 @@ class Node:
         if hasattr(self.driver, "disarm"):
             self.driver.disarm()
         report("start")
-        result = runner.run(task, self.driver, self.cfg, hooks=hooks, brain=self.brain, scripts=self.scripts)
+        if str(task.get("type")).startswith("member."):
+            if task["type"] not in self.info()["types"] or self.driver.locked():
+                result = {"ok": False, "error": "本机会员授权未开启或电脑已锁屏"}
+            else:
+                def check_member():
+                    if self.driver.locked():
+                        raise member.browser.Halt("电脑已锁屏，已停止会员查询")
+                    report("check")
+                hooks.check = check_member
+                result = member.run(task, hooks, self.brain)
+        else:
+            result = runner.run(task, self.driver, self.cfg, hooks=hooks, brain=self.brain, scripts=self.scripts)
         if hasattr(self.driver, "disarm"):
             self.driver.disarm()
         if result.get("suspend"):

@@ -5,17 +5,23 @@ from __future__ import annotations
 def register(sub):
     p = sub.add_parser("node", help="电脑节点 · 诊断、配对、领任务、本地演练和 MCP")
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "pair", "forget", "run", "local", "mcp", "bar", "scripts", "bench"])
+                   choices=["status", "pair", "forget", "run", "local", "mcp", "bar", "scripts", "bench", "member"])
     p.add_argument("--server", help="工作台地址，如 https://ops.example.com")
     p.add_argument("--once", action="store_true", help="只尝试领一次，不等待")
-    p.add_argument("--app", help="目标应用，如 lingxing、seller_central、ads_console")
+    p.add_argument("--app", help="应用，如 lingxing、seller_central、ads_console，会员为 sellersprite 或 helium10")
     p.add_argument("--goal", help="本机任务目标。留空只读取指定窗口")
     p.add_argument("--mode", choices=("dry", "background", "takeover"), default="dry",
                    help="本机任务默认只演练。接管模式须在本机允许")
     p.add_argument("--script", help="剧本编号")
     p.add_argument("--revision", type=int, help="恢复到指定版本")
-    p.add_argument("--approve", action="store_true", help="确认最近录制的剧本")
+    p.add_argument("--approve", action="store_true", help="确认最近录制的剧本或会员列名映射")
     p.add_argument("--asin", help="跑分时在领星查询的 ASIN")
+    p.add_argument("--site", default="US", help="会员工具站点，默认 US")
+    p.add_argument("--lookup", choices=("asin", "keyword"), default="asin", help="登记会员查询页面")
+    p.add_argument("--limit", type=int, default=10, help="会员账号的本机每日次数上限")
+    p.add_argument("--browser", choices=("msedge", "chrome"), default="msedge", help="专用浏览器")
+    p.add_argument("--disable", action="store_true", help="在本机关闭指定会员来源")
+    p.add_argument("--suggest-mapping", action="store_true", help="允许已配置的模型根据列名建议映射，仍需人工确认")
     p.set_defaults(func=main)
 
 
@@ -29,6 +35,9 @@ def main(args):
     from .drivers.windows import StopSignal
 
     try:
+        from . import member
+        if args.action == "member":
+            return member.configure(args)
         cfg = gate.load()
         with StopSignal() as stop:
             driver = UIADriver(cfg, stop)
@@ -36,7 +45,7 @@ def main(args):
                 ready, reason = driver.available()
                 print("电脑节点 · " + ("可用" if ready else reason))
                 print("允许应用：" + "、".join(cfg.apps))
-                print("允许任务：" + "、".join(cfg.types))
+                print("允许任务：" + "、".join([*cfg.types, *member.enabled_types()]))
                 print("鼠标接管：" + ("需本机确认" if cfg.takeover else "关闭"))
                 if ready:
                     print("会话状态：" + ("已锁屏" if driver.locked() else "已解锁"))
