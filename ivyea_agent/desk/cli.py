@@ -13,6 +13,8 @@ def register(sub):
     p.add_argument("--mode", choices=("dry", "background", "takeover"), default="dry",
                    help="本机任务默认只演练。接管模式须在本机允许")
     p.add_argument("--script", help="剧本编号")
+    p.add_argument("--report", action="store_true", help="本机生成剧本运行统计 HTML，不上传")
+    p.add_argument("--steps-file", help="指定本机 JSON 步骤数组，为已有剧本另存一版草稿")
     p.add_argument("--revision", type=int, help="恢复到指定版本")
     p.add_argument("--approve", action="store_true", help="确认最近录制的剧本或会员列名映射")
     p.add_argument("--asin", help="跑分时在领星查询的 ASIN")
@@ -35,6 +37,8 @@ def main(args):
     from .drivers.windows import StopSignal
 
     try:
+        if (args.report or args.steps_file) and args.action != "scripts":
+            raise ValueError("--report 和 --steps-file 仅限 node scripts")
         from . import member
         if args.action == "member":
             return member.configure(args)
@@ -76,7 +80,22 @@ def main(args):
             from .scripts import Library
             library = Library()
             if args.action == "scripts":
-                result = library.manage(args.script, args.revision, args.approve)
+                if args.report:
+                    if args.script or args.steps_file or args.revision is not None or args.approve:
+                        raise ValueError("请单独运行 ivyea node scripts --report")
+                    from .script_report import write
+                    result = write(library)
+                elif args.steps_file:
+                    from pathlib import Path
+                    path = Path(args.steps_file)
+                    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+                        raise ValueError("请使用不超过 1 MB 的步骤文件")
+                    steps = json.loads(path.read_text(encoding="utf-8-sig"))
+                    if not isinstance(steps, list):
+                        raise ValueError("步骤文件必须是 JSON 数组")
+                    result = library.manage(args.script, args.revision, args.approve, steps)
+                else:
+                    result = library.manage(args.script, args.revision, args.approve)
             elif args.action == "mcp":
                 from .mcp import serve
                 return serve(driver, cfg, stop, library, args.mode)

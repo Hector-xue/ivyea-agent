@@ -48,6 +48,7 @@ ivyea node local --app lingxing --goal "查看当前页面"
 ivyea node local --app lingxing --mode background --goal "查 B012345678 广告"
 ivyea node bar
 ivyea node scripts
+ivyea node scripts --report
 ivyea node scripts --script 编号
 ivyea node scripts --script 编号 --approve
 ivyea node scripts --script 编号 --revision 1
@@ -56,6 +57,25 @@ ivyea node scripts --script 编号 --revision 1
 快捷栏用 Ctrl+Shift+Space 叫出，默认演练。外部客户端以 stdio 启动 `ivyea node mcp`，默认同样是演练，显式加 `--mode background` 才允许写入。`desk_read` 和 `desk_find` 返回一次性的观察编号，`desk_act`、`desk_check` 和 `desk_ocr` 消耗它。`desk_replay` 只用已确认剧本。
 
 首次成功的操作保存在本机 `desk-scripts` 目录的版本化 JSON 里。编号由应用和参数化目标生成。确认前核对动作、选项及参数，必要时填每一步的 `expect`（页面应出现的文字）。录制内容可能包含业务字段，请保护本地账户；不要编辑已启用的版本。ASIN、独立数字、引号内的词组可以在同一句目标里替换。遇到不明确的参数不会保存为通用剧本。审批和密码等限制在每次重放时生效。
+
+### 查看和修改剧本
+
+`ivyea node scripts --report` 会输出本机 HTML 文件的位置。浏览器打开它可以查看编号、应用、目标、当前版本、最近异常、重放成功率和平均耗时。每次运行命令重新生成。目标可能含业务数据，请保存在本机。节点向工作台的数据员上报汇总数量，检查文件不会打开站点。重放成功只表示已执行完步骤，实际结果还要核对。
+
+需要修改时，用 `ivyea node scripts --script 编号` 查看版本。只复制所选版本的 `steps` 数组，保存到本机 UTF-8 编码的 `steps.json`。例如，给已录制的查询按钮补一个预期结果，实际名称、控件类型和结果文字以自己的页面为准。
+
+```json
+[
+  {"verb":"click","name":"查询","role":"button","value":"","expect":"查询结果"}
+]
+```
+
+```powershell
+ivyea node scripts --script 编号 --steps-file .\steps.json
+ivyea node scripts --script 编号
+```
+
+第一条命令只保存草稿。核对第二条命令输出的实际版本号和所有步骤，再用 `ivyea node scripts --script 编号 --revision 版本号` 启用该版本或回退。`--approve` 始终选择最新版本。步骤最多 200 条，执行时还受本机设置的步数限制。发现文件格式异常时查看本机 `desk-scripts` 目录，修复前不要重新派发可能产生外部操作的任务。
 
 ## 真机验收
 

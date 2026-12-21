@@ -198,6 +198,7 @@ def test_replay_needs_human_then_zero_calls_on_new_asin(tmp_path):
     first = runner.run(task(), d, gate.Config(), brain=brain("type 2 B012345678", "click 3", "done 好"), scripts=lib)
     key = first["result"]["draft_script"]
     assert lib.manage()[0]["active"] == 0
+    assert lib.health() == {"active": 0, "pending": 1, "invalid": 0, "failed": 0}
     assert "B012345678" not in (tmp_path / (key + ".json")).read_text()
     lib.manage(key, approve=True)
     d = Browser()
@@ -208,6 +209,9 @@ def test_replay_needs_human_then_zero_calls_on_new_asin(tmp_path):
     d.root.children[1].name = "查找"
     repair = runner.run(task(), d, gate.Config(), brain=brain("click 3", "done 修复"), scripts=lib)
     assert repair["result"]["revision"] == 2
+    assert lib.health() == {"active": 1, "pending": 1, "invalid": 0, "failed": 1}
+    (tmp_path / "invalid.json").write_text("{}")
+    assert lib.health()["invalid"] == 1
     assert len(d.actions) == 2
     assert lib.manage(key)["active"] == 1
     assert lib.manage(key, approve=True)["active"] == 2
@@ -340,7 +344,8 @@ def test_fixed_read_does_not_load_model(tmp_path, monkeypatch):
     assert res["ok"] and res["result"]["source"] == "固定命令"
 
 
-def test_desk_node_cli_pty():
+@pytest.mark.parametrize("action,text", [(["status"], "电脑节点"), (["scripts", "--report"], "desk-scripts.html")])
+def test_desk_node_cli_pty(action, text, tmp_path):
     import os
     import sys
     if os.name == "nt":
@@ -350,15 +355,15 @@ def test_desk_node_cli_pty():
     pyte = pytest.importorskip("pyte")
     m, s = pty.openpty()
     try:
-        p = subprocess.run([sys.executable, "-m", "ivyea_agent.cli", "node", "status"],
-                           stdin=s, stdout=s, stderr=s, timeout=30)
+        p = subprocess.run([sys.executable, "-m", "ivyea_agent.cli", "node", *action],
+                           env={**os.environ, "IVYEA_HOME": str(tmp_path)}, stdin=s, stdout=s, stderr=s, timeout=30)
         data = os.read(m, 8192)
     finally:
         os.close(m)
         os.close(s)
     screen = pyte.Screen(160, 20)
     pyte.Stream(screen).feed(data.decode())
-    assert p.returncode == 0 and "电脑节点" in "\n".join(screen.display)
+    assert p.returncode == 0 and text in "\n".join(screen.display)
 
 
 def _form(template="seller.listing"):
@@ -483,3 +488,78 @@ def test_ad_form_checks_live_value_and_cap_before_typing(old, new):
     packet["fields"]["bid"] = new
     out = _run_form(d, packet, app, confirm=lambda _: True, local=lambda _: True)
     assert not out["ok"] and not d.actions
+
+
+def test_library_edit_invalid_revision_and_private_report(tmp_path):
+    from ivyea_agent.desk import script_report
+    lib = Library(tmp_path / "scripts")
+    goal = "查 B012345678 广告 <script>alert(1)</script>"
+    res = runner.run(task(goal=goal), Browser(), gate.Config(), brain=brain("click 3", "done 完成"), scripts=lib)
+    key = res["result"]["draft_script"]
+    first = lib.manage(key, approve=True)
+    changed = [{**first["versions"][0]["steps"][0], "expect": "sensitive text not in report"}]
+    saved = lib.manage(key, steps=changed)
+    assert saved["active"] == 1 and saved["versions"] == 2
+    for fields in ({"verb": "shell"}, {"verb": "key", "value": "alt+f4"}, {"verb": "click", "extra": 1}):
+        with pytest.raises(ValueError):
+            lib.manage(key, steps=[{**changed[0], **fields}])
+    with pytest.raises(ValueError):
+        lib.manage(key, steps=changed, approve=True)
+    assert runner.run(task(goal=goal), Browser(), gate.Config(), brain=lambda m: pytest.fail(), scripts=lib)["ok"]
+    (lib.folder / "1234567890abcdef.json").write_text("[42]")
+    report = script_report.write(lib)
+    assert report["scripts"] == 2
+    assert lib.health() == {"active": 1, "pending": 1, "invalid": 1, "failed": 0}
+    html = (tmp_path / "desk-scripts.html").read_text("utf-8")
+    assert "100%" in html and "格式异常" in html and "&lt;script&gt;" in html
+    assert all(token not in html for token in ("<script>", "sensitive text", "B012345678", "https://"))
+    damaged = dict(first, active=-1)
+    lib._save(damaged)
+    assert lib.health()["invalid"] == 2
+    d = Browser()
+    assert not runner.run(task(goal=goal), d, gate.Config(), scripts=lib)["ok"] and not d.actions
+
+
+def test_changing_revision_during_run_does_not_get_undone(tmp_path):
+    lib = Library(tmp_path)
+    res = runner.run(task(), Browser(), gate.Config(), brain=brain("click 3", "done 好"), scripts=lib)
+    key = res["result"]["draft_script"]
+    first = lib.manage(key, approve=True)
+    lib.manage(key, steps=[{**first["versions"][0]["steps"][0], "expect": "ASIN"}])
+    d = Browser()
+    act = d.act
+
+    def apply(*args, **kw):
+        lib.manage(key, revision=2)
+        return act(*args, **kw)
+    d.act = apply
+    assert runner.run(task(), d, gate.Config(), scripts=lib)["ok"]
+    assert lib.manage(key)["active"] == 2 and lib.manage(key)["success"] == 1
+
+
+def test_script_report_no_external_resources_and_fits_phone(tmp_path):
+    import shutil
+    from pathlib import Path
+    from ivyea_agent.desk import script_report
+    pw = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("需要本机 Chrome")
+    lib = Library(tmp_path / "scripts")
+    for goal in ("查看广告 <img src=x>", "核实" + "A"*128):
+        item = runner.run(task(goal=goal), Browser(), gate.Config(), brain=brain("click 3", "done 好"), scripts=lib)
+        assert item["ok"]
+    uri = Path(script_report.write(lib)["report"]).as_uri()
+    with pw.sync_playwright() as engine:
+        with engine.chromium.launch(executable_path=chrome, headless=True) as browser:
+            page = browser.new_page()
+            requests = []
+            page.on("request", lambda r: requests.append(r.url))
+            page.goto(uri)
+            page.locator("summary").first.click()
+            assert page.locator("article").count() == 2
+            assert page.locator("img,script").count() == 0 and requests == [uri]
+            for width in (320, 1366):
+                page.set_viewport_size({"width": width, "height": 820})
+                assert page.evaluate("document.documentElement.scrollWidth") == width
+                page.screenshot(path=tmp_path / f"report-{width}.png")

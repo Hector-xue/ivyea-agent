@@ -7,9 +7,10 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import tree
+from . import gate, tree
 from .commands import Command
 from .runner import Stopped
 
@@ -62,10 +63,12 @@ def _lookup(session, name, role):
 
 
 def _validate(doc):
-    if doc.get("schema") != _SCHEMA or not isinstance(doc.get("steps"), list) or not doc["steps"]:
+    if (not isinstance(doc, dict) or doc.get("schema") != _SCHEMA or not isinstance(doc.get("steps"), list)
+            or not 1 <= len(doc["steps"]) <= 200):
         raise ValueError("剧本版本或步骤不受支持")
     for s in doc["steps"]:
-        if not isinstance(s, dict) or s.get("verb") not in _ACTIONS:
+        if (not isinstance(s, dict) or not isinstance(s.get("verb"), str) or s["verb"] not in _ACTIONS
+                or not {"name", "role", "value"} <= s.keys() or set(s) - {"verb", "name", "role", "value", "expect"}):
             raise ValueError("剧本含有不允许的动作")
         for key in ("name", "role", "value", "expect"):
             v = s.get(key, "")
@@ -73,6 +76,10 @@ def _validate(doc):
                 raise ValueError("剧本控件参数不合法")
         if s["verb"] in ("type", "select", "wait", "key") and not s.get("value"):
             raise ValueError("剧本缺少参数")
+        if s["verb"] == "key" and s["value"].lower() not in gate.ALLOWED_KEYS:
+            raise ValueError("快捷键不在允许范围内")
+        if s["verb"] == "scroll" and s["value"] not in ("up", "down"):
+            raise ValueError("滚动只能向上或向下")
 
 
 class Library:
@@ -90,9 +97,26 @@ class Library:
         if not file.exists():
             return {}
         doc = json.loads(file.read_text("utf-8"))
-        if doc.get("id") != key or doc.get("schema") != _SCHEMA:
-            raise ValueError("剧本格式不匹配，请在本机检查")
+        if (not isinstance(doc, dict) or doc.get("id") != key or doc.get("schema") != _SCHEMA
+                or not isinstance(doc.get("app"), str) or not isinstance(doc.get("goal"), str)
+                or _key(doc["app"], doc["goal"]) != key or not isinstance(doc.get("versions"), list)
+                or not doc["versions"] or type(doc.get("active")) is not int
+                or not 0 <= doc["active"] <= len(doc["versions"])
+                or any(type(doc.get(k)) is not int or doc[k] < 0 for k in ("runs", "success"))
+                or doc["success"] > doc["runs"] or type(doc.get("ms")) not in (int, float)
+                or not 0 <= doc["ms"] < float("inf")):
+            raise ValueError("剧本格式或版本号不匹配，请在本机检查")
         return doc
+
+    @contextmanager
+    def _writing(self):
+        # 同一台电脑可能同时运行快捷栏、MCP、节点与命令行。只锁本机文件更新，绝不跨桌面操作等待。
+        from ..memory_lock import _flock
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with _flock(str(self.folder / ".write.lock"), 3) as locked:
+            if not locked:
+                raise ValueError("本机剧本库忙，请稍后核对")
+            yield
 
     def _save(self, doc):
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,28 +129,66 @@ class Library:
     def summary(doc):
         return {"id": doc["id"], "app": doc["app"], "goal": doc["goal"], "active": doc["active"],
                 "versions": len(doc["versions"]), "runs": doc["runs"], "success": doc["success"],
-                "avg_ms": round(doc["ms"] / doc["runs"]) if doc["runs"] else None}
+                "avg_ms": round(doc["ms"] / doc["runs"]) if doc["runs"] else None,
+                "last_ok": doc.get("last_ok"),
+                "success_pct": round(100 * doc["success"] / doc["runs"], 1) if doc["runs"] else None}
 
-    def manage(self, key=None, revision=None, approve=False):
+    def inventory(self):
+        for file in sorted(self.folder.glob("*.json")):
+            try:
+                doc = self._read(file.stem)
+                _validate(doc["versions"][-1])
+                if doc["active"]:
+                    _validate(doc["versions"][doc["active"] - 1])
+                yield self.summary(doc)
+            except (OSError, TypeError, KeyError, ValueError, IndexError, AttributeError, RecursionError, OverflowError):
+                yield {"id": file.stem, "invalid": True}
+
+    def health(self):
+        """仅共享数量。剧本标题、参数、控件和正文留在本机。不打开网站探测。"""
+        stats = {"active": 0, "pending": 0, "invalid": 0, "failed": 0}
+        for row in self.inventory():
+            if row.get("invalid"):
+                stats["invalid"] += 1
+                continue
+            stats["active"] += int(bool(row["active"]))
+            stats["pending"] += int(row["active"] != row["versions"])
+            stats["failed"] += int(row["last_ok"] is False)
+        return stats
+
+    def manage(self, key=None, revision=None, approve=False, steps=None):
         if not key:
-            return [self.summary(self._read(f.stem)) for f in sorted(self.folder.glob("*.json"))]
-        doc = self._read(key)
-        if not doc:
-            raise ValueError("未找到剧本")
-        if revision is not None or approve:
-            new = revision if revision is not None else len(doc["versions"])
-            if not 1 <= new <= len(doc["versions"]):
-                raise ValueError("没有这个版本")
-            _validate(doc["versions"][new - 1])
-            doc["active"] = new
+            if revision is not None or approve or steps is not None:
+                raise ValueError("请用 --script 选择要操作的剧本")
+            return list(self.inventory())
+        if sum([revision is not None, bool(approve), steps is not None]) > 1:
+            raise ValueError("保存草稿、批准与回退请分开操作")
+        with self._writing():
+            doc = self._read(key)
+            if not doc:
+                raise ValueError("未找到剧本")
+            if steps is not None:
+                self._append(doc, steps)
+                return self.summary(doc)
+            if revision is not None or approve:
+                new = revision if revision is not None else len(doc["versions"])
+                if type(new) is not int or not 1 <= new <= len(doc["versions"]):
+                    raise ValueError("没有这个版本")
+                _validate(doc["versions"][new - 1])
+                doc["active"] = new
+                self._save(doc)
+            return doc
+
+    def _append(self, doc, steps):
+        version = {"schema": _SCHEMA, "steps": steps, "recorded_at": int(time.time())}
+        _validate(version)
+        if not doc["versions"] or doc["versions"][-1].get("steps") != steps:
+            doc["versions"].append(version)
             self._save(doc)
-        return doc
 
     def record(self, session, goal):
         label, variables = pattern(goal)
         key = _key(session.app, label)
-        doc = self._read(key) or {"schema": _SCHEMA, "id": key, "app": session.app, "goal": label,
-                                  "active": 0, "versions": [], "runs": 0, "success": 0, "ms": 0}
         steps = []
         for entry in session.trace:
             # 绝不记录树、页面差分或模型回答。页面状态用下一控件或手工填写的 expect 核验。
@@ -140,11 +202,10 @@ class Library:
             steps.append(step)
         if not steps:
             return {}
-        version = {"schema": _SCHEMA, "steps": steps, "recorded_at": int(time.time())}
-        _validate(version)
-        if not doc["versions"] or doc["versions"][-1]["steps"] != steps:
-            doc["versions"].append(version)
-            self._save(doc)
+        with self._writing():
+            doc = self._read(key) or {"schema": _SCHEMA, "id": key, "app": session.app, "goal": label,
+                                      "active": 0, "versions": [], "runs": 0, "success": 0, "ms": 0}
+            self._append(doc, steps)
         return {"draft_script": key, "revision": len(doc["versions"])}
 
     def replay(self, session, goal):
@@ -167,6 +228,7 @@ class Library:
                 cmd = Command(step["verb"], target=target, value=_render(step["value"], variables))
                 result = session.execute(cmd)
                 if result:
+                    ok = True
                     return {"source": "剧本", "summary": result}
                 expect = _render(step.get("expect", ""), variables)
                 if expect and expect not in session.text.partition("\n")[2]:
@@ -178,7 +240,12 @@ class Library:
                     "script_id": doc["id"], "revision": doc["active"]}
         finally:
             if session.mode != "dry":
-                doc["runs"] += 1
-                doc["success"] += int(ok)
-                doc["ms"] += session.stats()["elapsed_ms"]
-                self._save(doc)
+                # 避免把重放期间刚核准的版本覆盖回旧版本。
+                with self._writing():
+                    current = self._read(doc["id"])
+                    if current:
+                        current["last_ok"] = ok
+                        current["runs"] += 1
+                        current["success"] += int(ok)
+                        current["ms"] += session.stats()["elapsed_ms"]
+                        self._save(current)

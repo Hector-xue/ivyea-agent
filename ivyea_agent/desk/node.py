@@ -113,9 +113,11 @@ class Node:
         allowed = [t for t in self.cfg.types if ready or t == "desk.ping"]
         scopes = member.scopes() if ready and platform.system() == "Windows" else []
         allowed.extend(member.enabled_types(scopes))
+        health = self.scripts.health() if self.scripts and hasattr(self.scripts, "health") else {}
         return {"platform": platform.system() + " " + platform.release(), "version": __version__,
                 "drivers": [self.driver.name] if ready else [], "apps": list(self.cfg.apps),
-                "types": allowed, "member_scopes": scopes, "locked": self.driver.locked() if ready else False}
+                "types": allowed, "member_scopes": scopes, "script_health": health,
+                "locked": self.driver.locked() if ready else False}
 
     def hello(self):
         info = self.info()
