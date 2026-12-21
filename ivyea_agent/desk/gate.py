@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from .commands import Command
 from .protocol import Element, Window
 
-DEFAULT_TYPES = ("desk.ping", "desk.inspect", "desk.goal")
+DEFAULT_TYPES = ("desk.ping", "desk.inspect", "desk.goal", "desk.form")
 BROWSERS = ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "superbrowser.exe", "ziniao.exe")
 DEFAULT_APPS = {
     "lingxing": {"label": "领星 ERP", "hosts": ["lingxing.com"]},
@@ -97,6 +97,10 @@ def check_task(cfg: Config, task: Dict[str, Any]) -> Optional[str]:
     p = task.get("params")
     if not isinstance(p, dict) or not isinstance(p.get("app"), str) or p["app"] not in cfg.apps:
         return "目标不在本机允许的应用中"
+    if kind == "desk.form":
+        if set(p) != {"app", "packet"} or not isinstance(p["packet"], str) or len(p["packet"]) > 64000:
+            return "只接受已登记的业务表单"
+        return None
     if kind == "desk.inspect":
         if not isinstance(p.get("region", ""), str):
             return "读取区域必须是文字"

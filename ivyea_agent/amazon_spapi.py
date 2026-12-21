@@ -54,7 +54,9 @@ def call(path: str, params: Optional[dict[str, Any]] = None, *,
 
     url = amazon_auth.spapi_host() + path
     last_err = ""
-    for attempt in range(len(_BACKOFF) + 1):
+    # 提交后断线无法区分是否已受理。所有写入仅发送一次。
+    retries = _BACKOFF if method.upper() == "GET" else ()
+    for attempt in range(len(retries) + 1):
         _throttle()
         token = amazon_auth.access_token(force=(attempt and "403" in last_err))
         headers = {"x-amz-access-token": token, "Accept": "application/json"}
@@ -66,19 +68,19 @@ def call(path: str, params: Optional[dict[str, Any]] = None, *,
                                    params=_flatten(params), json=body)
         except httpx.HTTPError as exc:
             last_err = f"网络失败：{exc}"
-            if attempt < len(_BACKOFF):
-                time.sleep(_BACKOFF[attempt])
+            if attempt < len(retries):
+                time.sleep(retries[attempt])
                 continue
             raise SpApiError(f"SP-API {path} {last_err}") from exc
 
-        if r.status_code in (429, 500, 502, 503, 504) and attempt < len(_BACKOFF):
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < len(retries):
             last_err = f"HTTP {r.status_code}"
-            time.sleep(_BACKOFF[attempt])
+            time.sleep(retries[attempt])
             continue
-        if r.status_code == 403 and attempt < len(_BACKOFF):
+        if r.status_code == 403 and attempt < len(retries):
             # token 可能刚失效；强刷一次再试（下一轮 access_token(force=True)）
             last_err = "HTTP 403"
-            time.sleep(_BACKOFF[attempt])
+            time.sleep(retries[attempt])
             continue
 
         try:

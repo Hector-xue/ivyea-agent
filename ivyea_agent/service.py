@@ -305,6 +305,7 @@ def manifest() -> dict[str, Any]:
             {"method": "POST", "path": "/v1/config/feishu/action", "description": "wizard helpers: test / chats / members / patrol"},
             {"method": "GET", "path": "/v1/config/amazon", "description": "Amazon SP-API / Ads API credential and marketplace state (no secrets)"},
             {"method": "POST", "path": "/v1/config/amazon", "description": "configure Amazon LWA credentials and marketplaces"},
+            {"method": "POST", "path": "/v1/amazon/operations", "description": "typed Amazon operations for the authenticated workbench with one-time approvals"},
             {"method": "POST", "path": "/v1/config/amazon/action", "description": "verify Amazon credentials live, or list advertising profiles"},
             {"method": "GET", "path": "/v1/mcp/self-config", "description": "stdio MCP server config for local clients"},
             {"method": "GET", "path": "/v1/system/status", "description": "install/runtime status for IvyeaOps diagnostics"},
@@ -3375,6 +3376,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/v1/config/amazon":
             self._json(200, amazon_config_set(body))
+            return
+        if parsed.path == "/v1/amazon/operations":
+            from . import amazon_operations
+            code, data = amazon_operations.dispatch(body, str(getattr(self.server, "api_token", "") or ""))
+            self._json(code, data)
             return
         if parsed.path == "/v1/config/amazon/action":
             code, data = amazon_config_action(body)

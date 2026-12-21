@@ -61,9 +61,11 @@ def credential(url, remember=False, forget=False):
         token = getpass.getpass("粘贴一次性显示的电脑令牌（输入隐藏）：").strip()
     if not re.fullmatch(r"ivnode_[A-Za-z0-9_-]{32,100}", token):
         raise ValueError("令牌格式不正确")
-    if remember:
-        _vault().set_password(name, "node", token)
     return token
+
+
+def remember_verified(url, token):
+    _vault().set_password("IvyeaDesk:" + server_url(url), "node", token)
 
 
 def local_confirm(step):
@@ -74,6 +76,8 @@ def local_confirm(step):
     summary = step.get("summary", "")[:400]
     window = step.get("window", "")[:120]
     timeout = int(step.get("timeout_s", 60))
+    if step.get("readback"):
+        summary += "\n" + "\n".join(f"{k}  {str(v)[:90]}" for k, v in step["readback"].items())
     text = f"目标窗口：{window}\n\n请求：{summary}\n\n仅允许本次操作？{timeout} 秒后自动拒绝。"
     try:
         return ctypes.windll.user32.MessageBoxTimeoutW(None, text, "Ivyea · 本机确认",
@@ -147,7 +151,19 @@ class Node:
                     return answer["decision"] == "approve" and time.monotonic() < end
             return False
 
-        hooks = runner.Hooks(report=lambda s: report("step", s), check=lambda: report("check"),
+        def download(index):
+            data = bytearray()
+            with self.http.stream("GET", path + f"images/{index}") as response:
+                response.raise_for_status()
+                if response.headers.get("content-type") not in ("image/jpeg", "image/png", "image/webp"):
+                    raise runner.Stopped("成图响应不是可用的图片")
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 15_000_000 or self.stop.interrupted():
+                        raise runner.Stopped("成图过大或已中断")
+            return bytes(data)
+
+        hooks = runner.Hooks(download=download, report=lambda s: report("step", s), check=lambda: report("check"),
                               confirm=confirm, local=self.local, interrupted=self.stop.interrupted)
         if hasattr(self.driver, "disarm"):
             self.driver.disarm()

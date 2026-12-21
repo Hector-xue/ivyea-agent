@@ -240,3 +240,48 @@ class UIADriver:
             raise DriverError("无法确认键盘焦点")
         self.stop.send(self.auto, window, self.auto.SendKeys, names[keys], 0, 0)
         return "已在前台按键"
+
+    def upload(self, window, ref, files, check):
+        """仅允许当前浏览器新开的系统选图框，永远不采用任务里传来的文件路径。"""
+        import tempfile
+        import time
+        from pathlib import Path
+        if (not 1 <= len(files) <= 9 or any(
+                f.name != f"image-{i+1:02d}.jpg" or not f.parent.name.startswith("ivyea-")
+                or f.parent.resolve().parent != Path(tempfile.gettempdir()).resolve() or f.is_symlink()
+                or not f.is_file() for i, f in enumerate(files))):
+            raise DriverError("只接受本机刚生成的成图")
+        top = self.auto.ControlFromHandle(int(window.handle))
+        seen = {c.NativeWindowHandle for c in _children(self.auto.GetRootControl(), 200)}
+        self.act(window, ref, "click")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.stop.interrupted() or self.locked():
+                raise DriverError("本机已停止上传")
+            handle = self.auto.GetForegroundWindow()
+            if handle not in seen and windows.owned_dialog(handle, window.handle):
+                dialog = self.auto.ControlFromHandle(handle)
+                if (dialog.ClassName != "#32770" or dialog.ProcessId != top.ProcessId
+                        or dialog.Name not in {"打开", "Open", "选择文件", "Choose File", "File Upload"}):
+                    raise DriverError("无法核对选图对话框")
+                controls = list(_walk(dialog, 500))
+                names = [c for c in controls if _role(c) == "edit" and c.AutomationId == "1148"]
+                buttons = [c for c in controls if _role(c) == "button" and c.AutomationId == "1"
+                           and c.Name in {"打开", "打开(O)", "打开(&O)", "Open", "&Open"}]
+                if len(names) != 1 or len(buttons) != 1 or names[0].IsPassword:
+                    raise DriverError("无法唯一定位选图控件，已停止")
+                value = self._pattern(names[0], "Value")
+                text = " ".join(f'"{f.resolve()}"' for f in files)
+                if not value or value.IsReadOnly or not value.SetValue(text, waitTime=.1):
+                    raise DriverError("选图框不可填写")
+                check()
+                current = self.refresh(window)
+                if (self.locked() or self.stop.interrupted() or not windows.owned_dialog(handle, window.handle)
+                        or handle != self.auto.GetForegroundWindow() or value.Value != text
+                        or (window.url, window.title, window.process) != (current.url, current.title, current.process)):
+                    raise DriverError("选图期间发生变化，未允许上传")
+                if not self._pattern(buttons[0], "Invoke").Invoke(waitTime=.2):
+                    raise DriverError("无法核实选图结果")
+                return
+            time.sleep(.1)
+        raise DriverError("未检测到属于该浏览器的选图框，请手动核对")

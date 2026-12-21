@@ -57,7 +57,9 @@ def main(args):
                     from .scripts import Library
                     worker = node.Node(client, driver, cfg, stop=stop, scripts=Library())
                     if args.action == "pair":
-                        print("已配对 · " + worker.hello()["node"]["name"])
+                        name = worker.hello()["node"]["name"]
+                        node.remember_verified(url, token)
+                        print("已配对 · " + name)
                         return 0
                     print("电脑节点正在连接。连按两次 Esc 或按 Ctrl+C 退出。", flush=True)
                     worker.loop(args.once)

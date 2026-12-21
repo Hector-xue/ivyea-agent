@@ -142,3 +142,10 @@ def _unicode(code):
     events = (_Input * 2)(*[_Input(1, _Payload(key=_Key(0, code, flag, 0, 0))) for flag in (4, 6)])
     if ct.windll.user32.SendInput(2, events, ct.sizeof(_Input)) != 2:
         raise DriverError("Windows 拒绝了文字输入")
+
+
+def owned_dialog(handle, owner):
+    """Win32 GW_OWNER，不能用另一个进程恰好弹出的同名对话框。"""
+    user32 = ct.windll.user32
+    user32.GetWindow.restype = wt.HWND
+    return bool(handle and user32.GetWindow(wt.HWND(handle), 4) == int(owner))

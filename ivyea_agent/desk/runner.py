@@ -21,6 +21,7 @@ class Hooks:
     confirm: Callable[[dict], bool] = lambda step: False
     local: Callable[[dict], bool] = lambda step: False
     interrupted: Callable[[], bool] = lambda: False
+    download: Optional[Callable[[int], bytes]] = None
 
 
 def _ms(start: float):
@@ -66,6 +67,7 @@ class Session:
         self.times = {}
         self.steps, self.calls, self.shots = 0, 0, 0
         self.started = time.monotonic()
+        self.expires = 0
         self.trace = []
         self.acted = False
         self.takeover_ok = False
@@ -77,6 +79,8 @@ class Session:
                 "elapsed_ms": _ms(self.started), "driver": self.driver.name, "mode": self.mode}
 
     def stop_check(self):
+        if self.expires and time.time() >= self.expires:
+            raise Stopped("工单已过期")
         if self.hooks.interrupted():
             raise Stopped("本机已叫停，后续操作已作废")
 
@@ -136,17 +140,26 @@ class Session:
                 raise Stopped("控件内容或状态已经变化，原操作已作废")
         self.stop_check()
 
+    def _check_form(self, expected):
+        self.current(unchanged=True)
+        fresh = self.driver.tree(self.window)
+        self.current(unchanged=True)
+        if tree.form_state(fresh) != expected:
+            raise Stopped("等待确认时表单、页面标题或选择项已变化，请重新核对")
+
     def _permission(self, step, element, decision):
         # 远端的同意不能代替本地同意。操作前持久化意图，断线不重放。
         if self.mode == "takeover" and not self.takeover_ok:
             if not self.cfg.takeover or not self.hooks.local({**step, "summary": "允许这次任务使用鼠标和键盘？"}):
                 raise Stopped("本机没有同意接管")
             self.takeover_ok = True
+        form = tree.form_state(self.root) if decision.kind == "confirm" else None
         if decision.kind == "confirm":
             request = {**step, "timeout_s": self.cfg.confirm_timeout, "reason": decision.reason}
             end = time.monotonic() + self.cfg.confirm_timeout
             if not self.hooks.confirm(request):
                 raise Stopped("关键步骤未获批准或已经超时")
+            self._check_form(form)
             self._fresh(element)
             request["timeout_s"] = max(1, int(end - time.monotonic()))
             if self.mode == "takeover" and hasattr(self.driver, "disarm"):
@@ -156,6 +169,8 @@ class Session:
         start = time.monotonic()
         self.hooks.report({**step, "kind": "intent", "note": "即将执行"})
         self.times["transport"] = _ms(start)
+        if form is not None:
+            self._check_form(form)
         self._fresh(element)
         if self.mode == "takeover" and hasattr(self.driver, "arm"):
             self.driver.arm()
@@ -172,7 +187,7 @@ class Session:
             self.observe()
         return "已看到预期文字"
 
-    def execute(self, cmd: Command):
+    def execute(self, cmd: Command, *, readback=None):
         if self.steps >= self.limit:
             raise Stopped("已达到本机允许的最大步数")
         self.steps += 1
@@ -189,6 +204,9 @@ class Session:
         title = _summary(cmd, element)
         step = {"kind": "act", "summary": title, "action": cmd.verb, "window": self.window.title[:120],
                 "target": element.name[:150] if element else "", "risk": "R3" if decision.kind == "confirm" else "R2"}
+        if readback:
+            step.update(readback=readback, risk="R3")
+            decision = gate.Decision("confirm", "请逐项核对读回值，仅允许本次提交")
         times = self.times
         before = self.text
         if cmd.verb in ("read", "wait"):
@@ -289,7 +307,10 @@ def run(task: dict, driver: Driver, cfg: gate.Config, hooks: Optional[Hooks] = N
         session = Session(driver, cfg, p, hooks or Hooks())
         session.hooks.check()
         session.observe(p.get("region", "") if kind == "desk.inspect" else "")
-        if kind == "desk.inspect":
+        if kind == "desk.form":
+            from . import forms
+            result = forms.execute(session, p["packet"])
+        elif kind == "desk.inspect":
             result = {"summary": f"读到 {len(session.refs)} 个控件", "controls": session.text}
         else:
             goal = p["goal"].strip()

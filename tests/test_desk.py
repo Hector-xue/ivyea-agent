@@ -359,3 +359,115 @@ def test_desk_node_cli_pty():
     screen = pyte.Screen(160, 20)
     pyte.Stream(screen).feed(data.decode())
     assert p.returncode == 0 and "电脑节点" in "\n".join(screen.display)
+
+
+def _form(template="seller.listing"):
+    import time
+    d = Browser()
+    app = {"seller.listing": "seller_central", "lingxing.listing": "lingxing", "ads.create": "ads_console",
+           "ads.change": "ads_console"}[template]
+    d.win.url = "https://" + gate.DEFAULT_APPS[app]["hosts"][0] + "/form"
+    d.root.children = [Element("shop", "button", "West"), Element("site", "text", "United States"),
+                       Element("original", "text", "A-1")]
+    if template == "ads.create":
+        fields = {"sku": "A-1", "campaign": "C1", "group": "G1", "budget": "10", "bid": "0.35",
+                  "state": "PAUSED", "match": "AUTO"}
+        labels = ["SKU", "Campaign name", "Ad group name", "Daily budget", "Bid", "Campaign state", "Targeting type"]
+        for (k, v), name in zip(fields.items(), labels):
+            d.root.children.append(Element(k, "edit", name, v if k in {"state", "match"} else ""))
+        submit = "Create campaign"
+    elif template == "ads.change":
+        fields = {"bid": "0.35"}
+        d.root.children.append(Element("bid", "edit", "Bid", ".4"))
+        submit = "Save"
+    else:
+        fields = {"item_name": "Desk light", "price": "21.99"}
+        d.root.children.extend([Element("title", "edit", "Title"), Element("price", "edit", "Price")])
+        submit = "立即刊登" if app == "lingxing" else "Save and finish"
+    d.root.children.append(Element("submit", "button", submit))
+    packet = {"template": template, "fields": fields, "shop": "West", "site": "US", "intent": "edit",
+              "sku": "A-1", "target_id": "A-1", "expires": time.time() + 120}
+    packet.pop("sku" if template == "ads.change" else "target_id")
+    return d, packet, app
+
+
+def _run_form(d, packet, app, **kw):
+    return runner.run({"type": "desk.form", "params": {"app": app, "packet": json.dumps(packet)}},
+                      d, gate.Config(), runner.Hooks(**kw))
+
+
+@pytest.mark.parametrize("template", ["seller.listing", "lingxing.listing", "ads.create", "ads.change"])
+def test_template_binds_shop_fields_and_human_confirmation(template):
+    d, p, app = _form(template)
+    prompts = []
+    out = _run_form(d, p, app, confirm=lambda step: prompts.append(step) or True, local=lambda _: True)
+    assert out["ok"], out
+    assert out["result"]["submitted"] and d.actions[-1][0] == "submit"
+    assert out["result"]["model_calls"] == out["result"]["screenshots"] == 0
+    assert prompts[-1]["readback"]["店铺"] == "West" and prompts[-1]["readback"]["站点"] == "US"
+    assert prompts[-1]["risk"] == "R3"
+
+
+@pytest.mark.parametrize("change", ["app", "captcha", "stale", "shop", "site", "cmd", "target"])
+def test_template_rejects_unsafe_tasks_before_any_write(change):
+    d, p, app = _form()
+    if change == "app":
+        app = "lingxing"
+    if change == "captcha":
+        d.root.children.append(Element("x", "text", "请进行安全验证"))
+    if change == "stale":
+        p["expires"] = 0
+    if change == "shop":
+        p["shop"] = "Other"
+    if change == "site":
+        p["site"] = "UK"
+    if change == "cmd":
+        p["fields"]["script"] = "click Submit"
+    if change == "target":
+        p["sku"] = "B-2"
+        p["target_id"] = "A-1"
+    out = _run_form(d, p, app, confirm=lambda _: True, local=lambda _: True)
+    assert not out["ok"] and not d.actions
+
+
+def test_form_drift_during_final_confirmation_cannot_submit():
+    d, p, app = _form()
+    def approve(step):
+        if step.get("readback"):
+            tree.find(d.root, "price").value = "9999"
+        return True
+    result = _run_form(d, p, app, confirm=approve, local=lambda _: True)
+    assert not result["ok"] and "表单" in result["error"]
+    assert not any(a[0] == "submit" for a in d.actions)
+
+
+def test_incomplete_form_returns_seen_controls_no_submission():
+    d, p, app = _form()
+    d.root.children.append(Element("p2", "edit", "Price"))
+    out = _run_form(d, p, app, confirm=lambda _: True, local=lambda _: True)
+    assert out["ok"] and not out["result"]["submitted"] and "Price" in out["result"]["seen"]
+    assert all(a[0] not in {"p2", "price", "submit"} for a in d.actions)
+
+
+def test_approved_project_image_uses_ephemeral_jpeg_then_checks_filename():
+    from PIL import Image
+    d, p, app = _form()
+    d.root.children.append(Element("upload", "button", "Choose files"))
+    p["images"] = ["x" * 43]
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10), "blue").save(buf, "PNG")
+    paths = []
+    def upload(win, ref, files, check):
+        assert ref == "upload" and len(files) == 1 and files[0].read_bytes().startswith(b"\xff\xd8")
+        paths.extend(files)
+        d.root.children.append(Element("file", "text", files[0].name))
+    d.upload = upload
+    result = _run_form(d, p, app, confirm=lambda _: True, local=lambda _: True, download=lambda i: buf.getvalue())
+    assert result["ok"] and result["result"]["submitted"]
+    assert paths and not paths[0].exists()
+
+
+def test_ad_start_must_be_paused():
+    d, p, app = _form("ads.create")
+    p["fields"]["state"] = "ENABLED"
+    assert not _run_form(d, p, app)["ok"] and not d.actions

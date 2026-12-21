@@ -84,3 +84,18 @@ def changed(before: str, after: str, limit: int = 40) -> str:
     if not gone and not new:
         return "（界面没有变化）"
     return "\n".join([*(f"+ {x}" for x in new), *(f"- {x}" for x in gone)])
+
+
+def walk(root):
+    if root.password:
+        return
+    yield root
+    for child in root.children:
+        yield from walk(child)
+
+
+def form_state(root):
+    """只在内存中比较，不把未授权的输入值回传。"""
+    return tuple((e.ref, e.role, e.name, e.value, e.checked, e.enabled)
+                 for e in walk(root) if e.role in {
+                     "edit", "spin", "combo", "check", "radio", "heading", "button", "doc", "text", "cell", "item"})

@@ -55,6 +55,15 @@ def verify() -> dict[str, Any]:
                                "403 多半是应用没被授权到这个站点，或 refresh_token "
                                "是在别的卖家账号下签的"))
 
+    if mkts and mkts[0].get("seller_id"):
+        try:
+            from . import amazon_listings
+            if mkts[0].get("region") != st["region"]:
+                raise ValueError("请检查卖家区域和站点设置")
+            steps.append(_step("刊登预校验", True, amazon_listings.probe(mkts[0])))
+        except Exception as exc:
+            steps.append(_step("刊登预校验", False, str(exc)[:300], "请核对卖家 ID、站点和商品刊登权限"))
+
     # 3) Ads API
     if not amazon_auth.is_configured(ads=True):
         steps.append(_step("Ads API", False, "未配置广告凭据",
