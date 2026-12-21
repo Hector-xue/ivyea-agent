@@ -64,7 +64,7 @@ def _validate(app, raw):
         fields = packet["fields"]
         images = packet.get("images", [])
         if (cfg[0] != app or set(packet) - {"template", "fields", "images", "shop", "site", "intent", "sku",
-                                           "expires", "target_id"}
+                                           "expires", "target_id", "sid", "before"}
                 or not isinstance(fields, dict) or (not fields and not images) or set(fields) - labels.keys()
                 or not isinstance(images, list) or len(images) > 9
                 or any(not isinstance(i, str) or not re.fullmatch(r"[\w-]{43}", i) for i in images)
@@ -75,12 +75,22 @@ def _validate(app, raw):
             raise ValueError
         if (template != "ads.change" and "target_id" in packet) or (template == "ads.change" and "sku" in packet):
             raise ValueError
+        if template.startswith("ads.") and (not isinstance(packet["sid"], str) or not packet["sid"].strip()):
+            raise ValueError
+        if "before" in packet and template != "ads.change":
+            raise ValueError
         if template == "ads.create":
             if images or not {"sku", "campaign", "group", "bid", "budget", "match", "state"} <= fields.keys() \
                     or fields.get("state") != "PAUSED":
                 raise ValueError
         elif template == "ads.change":
-            if images or not packet["target_id"] or not set(fields) <= {"bid", "budget", "state"}:
+            if (images or not packet["target_id"] or len(fields) != 1 or not set(fields) <= {"bid", "budget"}
+                    or not isinstance(packet["before"], dict) or packet["before"].keys() != fields.keys()):
+                raise ValueError
+            key = next(iter(fields))
+            old, new = float(packet["before"][key]), float(fields[key])
+            if (not 0 < old < float("inf") or not 0 < new < float("inf") or
+                    (key == "bid" and abs(new / old - 1) > .15 + 1e-9)):
                 raise ValueError
         elif packet["intent"] == "create":
             if (not {"sku", "brand", "product_type", "item_name", "price", "stock", "condition"} <= fields.keys()
@@ -185,6 +195,10 @@ def execute(s, raw):
     seen = [e.name for _, e in _page(s, p) if e and not e.password and e.role in INPUTS
             and not gate.FORBIDDEN.search(e.name)]
     missing, done = [], {}
+    for key, previous in p.get("before", {}).items():
+        _, element = _match(s, p, labels[key], INPUTS)
+        if not element or not _equal(key, _value(element), previous):
+            raise DriverError("未能核对广告原值或原值已改变，拒绝覆盖")
     # 不执行页面文字或服务端发来的步骤。遍历顺序固定，对已满足的字段只读。
     for key in labels:
         if key not in fields:
@@ -224,5 +238,7 @@ def execute(s, raw):
         if not element or not _equal(key, _value(element), value):
             raise DriverError("提交前字段已改变，请重新核对")
     identity = {"店铺": p["shop"], "站点": p["site"], "对象": p.get("target_id") or p.get("sku", "")}
+    if p.get("before"):
+        identity["原值"] = str(next(iter(p["before"].values())))
     s.execute(Command("click", submit), readback={**identity, **done})
     return {**result, "submitted": True, "summary": "已点击提交，请核对平台状态"}

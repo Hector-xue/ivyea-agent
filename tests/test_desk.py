@@ -388,6 +388,10 @@ def _form(template="seller.listing"):
     packet = {"template": template, "fields": fields, "shop": "West", "site": "US", "intent": "edit",
               "sku": "A-1", "target_id": "A-1", "expires": time.time() + 120}
     packet.pop("sku" if template == "ads.change" else "target_id")
+    if template.startswith("ads."):
+        packet["sid"] = "987"
+    if template == "ads.change":
+        packet["before"] = {"bid": "0.40"}
     return d, packet, app
 
 
@@ -471,3 +475,11 @@ def test_ad_start_must_be_paused():
     d, p, app = _form("ads.create")
     p["fields"]["state"] = "ENABLED"
     assert not _run_form(d, p, app)["ok"] and not d.actions
+
+@pytest.mark.parametrize("old,new", [("0.39", ".35"), ("0.40", ".55"), ("0", ".35"), ("0.40", "nan")])
+def test_ad_form_checks_live_value_and_cap_before_typing(old, new):
+    d, packet, app = _form("ads.change")
+    packet["before"]["bid"] = old
+    packet["fields"]["bid"] = new
+    out = _run_form(d, packet, app, confirm=lambda _: True, local=lambda _: True)
+    assert not out["ok"] and not d.actions
