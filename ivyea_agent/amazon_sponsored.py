@@ -125,6 +125,11 @@ def _change(profile: str, p: dict, log: list) -> None:
     change, before = p["change"], snapshot(profile, p)
     if not change or set(change) - {field, "state"}:
         raise ValueError("未登记的变更字段")
+    if field == "daily_budget" and change.get("state") == "enabled":
+        # 状态写入前的最后一次平台回读也要覆盖预算，包括撤回暂停的情况。
+        amount = p["before"].get(field)
+        if type(amount) not in (int, float) or not math.isfinite(amount) or amount <= 0 or amount != before[field]:
+            raise ValueError("启用前日预算缺失或变化，请重新复核")
     item: dict[str, Any] = {_RESOURCES[res][1]: _identity(p["target_id"])}
     for key, value in change.items():
         if before[key] is None or p["before"].get(key) != before[key]:

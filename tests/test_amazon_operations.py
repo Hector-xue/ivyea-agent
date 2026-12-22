@@ -171,6 +171,7 @@ def ads_http(market, monkeypatch):
             obj = SPEC["PUT " + path[:-5]]
             row = {"state": "ENABLED", "targetingClauses": None, "bid": 1, "defaultBid": 1,
                    "budget": {"budgetType": "DAILY", "budget": 1}, obj["id"]: "123"}
+            row.update(state.get("current", {}))
             return httpx.Response(c["code"], json={obj["array"]: [row]})
         state["writes"].append((method, path, json))
         size = len(json[c["array"]])
@@ -208,6 +209,22 @@ def test_snapshot_prevents_stale_bid(ads_http, op, field):
     params.update(before={field: 3})
     assert not ads.operate("ads.change", "888", params)["complete"]
     assert len(ads_http["writes"]) == 1
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_last_platform_read_for_activation_must_match_daily_budget(ads_http, rollback):
+    ads_http["current"] = {"state": "PAUSED", "budget": {"budgetType": "DAILY", "budget": 12}}
+    params = {"op_type": "campaign_budget", "target_id": "123", "change": {"state": "enabled"},
+              "before": {"state": "paused"}, "rollback": rollback}
+    for amount in (None, -1, 10, 30):
+        params["before"]["daily_budget"] = amount
+        result = ads.operate("ads.change", "888", params)
+        assert not result["complete"] and "日预算" in result["error"]
+    assert not ads_http["writes"]
+    params["before"]["daily_budget"] = 12
+    assert ads.operate("ads.change", "888", params)["complete"]
+    assert len(ads_http["writes"]) == 1
+    assert ads_http["writes"][0][2]["campaigns"] == [{"campaignId": "123", "state": "ENABLED"}]
 
 
 @pytest.mark.parametrize("op,group", [("add_keyword", "6"), ("negate_keyword", "6"), ("negate_keyword", "")])
