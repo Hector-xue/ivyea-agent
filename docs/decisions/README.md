@@ -67,6 +67,7 @@ git log 记得住「改了什么」，记不住「为什么不选另一条路」
 | [0047](./0047-ad-readback.md) | 电脑提交前核实广告原值 | 2026-12-21 |
 | [0048](./0048-member-browser.md) | 会员浏览器只处理单项查询 | 2026-12-21 |
 | [0049](./0049-script-health.md) | 本机剧本明细和节点检查计数 | 2026-12-21 |
+| [0050](./0050-warehouse-read-only.md) | 数据仓助手只接收获准的网页查询 | 2026-12-22 |
 
 相关的工作台侧决策见
 [IvyeaOps 的 ADR 目录](https://github.com/Hector-xue/IvyeaOps/tree/main/docs/decisions)，

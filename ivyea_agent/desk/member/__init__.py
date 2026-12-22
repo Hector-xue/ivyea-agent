@@ -49,11 +49,21 @@ def scopes():
         cfg = _read(provider)
         if cfg.get("enabled") is not True:
             continue
-        for kind in ("asin", "keyword"):
-            for site in mapping.DOMAINS:
-                key = f"{kind}:{site}"
-                if cfg.get("recipes", {}).get(key):
-                    out.append(f"{provider}:{key}")
+        for key, entry in (cfg.get("recipes") or {}).items():
+            if not entry or not isinstance(entry, dict):
+                continue
+            parts = key.split(":", 2)
+            if len(parts) < 2 or parts[0] not in ("asin", "keyword") or parts[1] not in mapping.DOMAINS:
+                continue
+            if provider == "lingxing":
+                if (len(parts) != 3 or parts[0] != "asin" or not mapping.valid_shop(parts[2])
+                        or entry.get("shop") != parts[2]):
+                    continue
+            elif len(parts) != 2:
+                continue
+            scope = f"{provider}:{parts[0]}:{parts[1]}"
+            if scope not in out:
+                out.append(scope)
     return out
 
 
@@ -89,8 +99,13 @@ def _propose(provider, kind, fields, brain):
 def _validate(task):
     provider = task["type"].removeprefix("member.")
     p = task["params"]
+    keys = {"kind", "site", "query", "expires"}
+    if provider == "lingxing":
+        if not mapping.valid_shop(p.get("shop")) or p.get("kind") != "asin":
+            raise browser.Halt("领星只接受指定店铺的单个 ASIN")
+        keys.add("shop")
     if (provider not in mapping.SOURCES or not task["type"].startswith("member.")
-            or set(p) != {"kind", "site", "query", "expires"} or p["kind"] not in ("asin", "keyword")
+            or set(p) != keys or p["kind"] not in ("asin", "keyword")
             or p["site"] not in mapping.DOMAINS or not isinstance(p["query"], str)
             or not 0 < int(p["expires"]) - time.time() <= 130):
         raise browser.Halt("未登记、过期或无效的会员任务")
@@ -106,7 +121,10 @@ def run(task, hooks, brain=None):
     try:
         provider, kind, query, site = _validate(task)
         cfg = _read(provider)
-        recipe = cfg.get("recipes", {}).get(kind + ":" + site, {})
+        shop = task["params"].get("shop", "")
+        recipe = cfg.get("recipes", {}).get(mapping.recipe_key(kind, site, shop), {})
+        if provider == "lingxing" and recipe.get("shop") != shop:
+            return {"ok": False, "error": "请核对本机登记的领星店铺全名与站点。未打开浏览器"}
         if cfg.get("enabled") is not True or not recipe:
             raise browser.Halt("本机未授权该会员通道、站点或查询类型")
         if (recipe["page"] != mapping.page_path(provider, recipe["page"]) or cfg["channel"] not in ("msedge", "chrome")):
@@ -124,7 +142,7 @@ def run(task, hooks, brain=None):
             with browser.profile(_folder(provider) / "browser", cfg["channel"]) as page:
                 values, source = browser.lookup(page, provider, kind, query, site, recipe, check)
         except browser.Changed as exc:
-            if cfg.get("suggest") and exc.columns and _read(provider) == cfg:
+            if provider != "lingxing" and cfg.get("suggest") and exc.columns and _read(provider) == cfg:
                 changes = _propose(provider, kind, exc.columns, brain)
                 if changes and _read(provider) == cfg:
                     cfg["pending"] = {"kind": kind, "site": site, "columns": exc.columns, "mapping": changes}
@@ -133,6 +151,7 @@ def run(task, hooks, brain=None):
             raise
         check()
         return {"ok": True, "result": {"provider": provider, "query": query, "kind": kind, "site": site,
+                **({"shop": shop} if shop else {}),
                 "values": values, "channel": source, "revision": recipe["revision"], "summary": "已核对会员查询结果"}}
     except Exception as exc:
         message = str(exc) if isinstance(exc, browser.Halt) else "会员浏览器未能完成核对，已停止。请检查本机授权或页面"
@@ -173,18 +192,29 @@ def configure(args):
         return 0
     if args.site not in mapping.DOMAINS or not 1 <= args.limit <= 40:
         raise ValueError("请检查站点和每天查询次数（1 至 40）")
+    if provider == "lingxing" and (args.lookup != "asin" or args.suggest_mapping):
+        raise ValueError("领星只支持指定店铺的 ASIN 可见表格，不启用模型建议")
     print("仅供获准的只读查询。网站条款可能限制自动访问，有停用账号风险。"
           "请在专用浏览器上自己登录，不要把凭据发给工作台。")
     if input(f"确认已获 {provider} 的访问许可，允许每天最多 {args.limit} 次查询，请输入 ALLOW。").strip() != "ALLOW":
         return 1
     channel = args.browser
+    shop = ""
     try:
         with browser.profile(folder / "browser", channel) as page:
             page.goto("https://" + mapping.SOURCES[provider]["hosts"][0], wait_until="domcontentloaded")
-            input(f"请打开 {args.site} 站的 {args.lookup} 查询工具，只留这个标签页。准备好后按回车。")
+            target = "ASIN 查询页" if args.lookup == "asin" else "关键词查询页"
+            if provider == "lingxing":
+                target = "领星 Listing 列表"
+                print("请显示店铺、ASIN、MSKU 以及 FBA可售、近30天销量或售价中的至少一项。")
+            input(f"请在刚打开的浏览器登录，进入 {args.site} 站的{target}，只留这个标签页。准备好后按回车。")
             page = page.context.pages[0]
             browser.guard(page, provider, args.site)
             browser.search_controls(page, args.lookup)
+            if provider == "lingxing":
+                shop = input("请输入列表里这家店铺的完整名称（每次只登记一家）。").strip()
+                if not mapping.valid_shop(shop):
+                    raise browser.Halt("店铺名限 1 至 64 个字，请勿输入登录账号、邮箱或密码")
             url = mapping.page_path(provider, page.url)
             print("仅在此电脑保存工具地址（不含查询串）", url)
             if input("确认当前工具、站点和账号无误，输入 SAVE 保存。").strip() != "SAVE":
@@ -194,9 +224,10 @@ def configure(args):
     except Exception:
         raise ValueError("无法登记查询页。请检查本机浏览器和 member 扩展") from None
     recipes = cfg.get("recipes", {}) if cfg.get("channel") == channel else {}
-    key = args.lookup + ":" + args.site
-    recipes[key] = {"page": url, "revision": recipes.get(key, {}).get("revision", 0)+1}
+    key = mapping.recipe_key(args.lookup, args.site, shop)
+    recipes[key] = {"page": url, "revision": recipes.get(key, {}).get("revision", 0)+1,
+                    **({"shop": shop} if shop else {})}
     _save(provider, {"enabled": True, "channel": channel, "limit": args.limit, "recipes": recipes,
                      "suggest": args.suggest_mapping})
-    print("本机已登记。还需要在工作台的市场数据页开启该来源。")
+    print("本机已登记。请启动或重新连接电脑节点，到工作台的「系统配置 → 本机数据仓 → 接入来源」开启该来源。")
     return 0

@@ -85,20 +85,42 @@ ivyea node scripts --script 编号
 
 ## 可选的只读网页查询
 
-默认没有授权。优先使用卖家精灵开放接口或 Helium 10 官方 MCP。先核对 [卖家精灵](https://www.sellersprite.com/en/help/terms) 与 [Helium 10](https://www.helium10.com/terms-and-conditions/) 的使用约定。购买网页套餐本身不能证明允许自动访问。未获得网站许可时请保持关闭。
+如果只想查卖家精灵、Helium 10 或领星的一条商品，使用这里的只读模式。它仅接收已登记的网页查询与本机允许的连通测试。工作台服务器保存查到的数据，网站登录留在 Windows 的专用浏览器。已有领星自建接口时，可直接在工作台「本机数据仓 → 接入来源 → 领星自建 API」配置，跳过电脑节点。
 
-取得许可后，在已配对的 Windows 电脑上安装 `.[desk,member]` 和稳定版 Edge 或 Chrome。每种站点、工具各登记一次。例子使用美国站和 Edge。
+网页访问默认关闭。购买会员不代表有权自动访问。请先确认网站和账号所有者授权范围，查阅[卖家精灵使用约定](https://www.sellersprite.com/v3/knowledge/article/terms)与 [Helium 10 使用条款](https://www.helium10.com/terms-and-conditions/)。遇验证码、账号警告或页面变化，先让人核实。禁止把网站密码、浏览器 Cookie 或验证码粘到节点或工作台。
+
+### 有配套 Windows 包
+
+在普通 Windows 用户桌面安装 64 位 Python 3.12（包含 py 启动器）以及 Edge 或 Chrome。完整解压到新的可写目录，双击「数据仓助手.cmd」。首次依次选下面四项。
+
+1. **安装网页查询组件**。助手检查本目录中 wheel 与 SHA256SUMS.txt 是否相符，创建独立的 `.venv`，联网安装依赖。请从可信渠道取得完整包。
+2. **配对工作台**。管理员在「系统配置 → 电脑节点」添加电脑。输入工作台的 HTTPS 根地址，例如 `https://ops.example.com`，按提示粘贴该电脑的令牌，输入时屏幕不显示字符。验证成功后节点把令牌存入 Windows 凭据管理器。助手在 `.venv` 只记住工作台地址。
+3. **登记网页**。选来源、站点、查询类型、每日上限和已安装的浏览器。获得许可后输入 `ALLOW`。在新窗口自行登录，选好站点和工具，只留一个标签。回到助手按回车。领星还要填店铺全名。核对工具与账号后输入 `SAVE`。每种站点和查询类型各登记一次，领星还要按店铺分别登记。切换浏览器会重置该来源的登记，最后一次设置的上限适用于该来源全部登记。
+4. **启动节点（只读）**。保持窗口运行和桌面解锁。回到工作台「全部工具 → 运营 → 本机数据仓 → 接入来源」刷新，选来源和这台电脑，设上限，确认权限后点「开启此来源」。要从看板、市场调研、打法推荐按需查单条，再勾选允许这些页面唤起电脑。只在数据仓查，保持此项关闭即可。
+
+以后通常只需选 4。选 6 可查看本机状态。新增登记前按 Ctrl+C 退出节点，登记后再启动。选 5 并输入 `OFF` 可删除一个网站的本机登记。还要在工作台关闭该来源。两边都不会注销网站账号，需要注销请在专用浏览器手动退出。电脑转交他人前，请另行吊销电脑令牌。
+
+### 从源码或已有节点使用
+
+在源码目录中用虚拟环境的 Python 安装 `".[desk,member]"`，在包目录中由助手选 1 安装。以下用 `ivyea` 代表 `.\.venv\Scripts\ivyea.exe`，把地址换为自己的。登记命令只运行实际需要的几行，使用 Chrome 时加 `--browser chrome`。
 
 ```powershell
+ivyea node pair --member-only --server https://ops.example.com
 ivyea node member --app sellersprite --site US --lookup asin --limit 10
 ivyea node member --app sellersprite --site US --lookup keyword --limit 10
-ivyea node member --app helium10 --site US --lookup asin --limit 10
+ivyea node member --app helium10 --site US --lookup keyword --limit 10
+ivyea node member --app lingxing --site US --lookup asin --limit 10
+ivyea node status --member-only
+ivyea node run --member-only --server https://ops.example.com
 ```
 
-1. 依提示输入 `ALLOW`。在独立的浏览器窗口自行登录，打开已选对站点、带一个明确查询框和按钮的工具页，只留此标签。回车核实后输入 `SAVE`。需要 Chrome 时加 `--browser chrome`。切换浏览器后需重新登记该来源的工具。当天本机额度由该来源最后一次登记设定。
-2. 启动 `ivyea node run`。在 IvyeaOps「系统配置 → 市场数据 → 按需查询与会员通道」绑定电脑、设置服务器上限并确认。一次只查一个商品或关键词。查询会打开专用窗口，请保持电脑解锁。限制按 UTC 日分别在服务器与本机计数，失败也占一次派发。
-3. 专用浏览器的登录状态留在本机 `IVYEA_HOME/member` 对应目录。保护此目录，勿共享或同步。服务器收到已登记的站点、类别和字段结果。出现验证码、登录失效、账号警告或来源不明时停止，在电脑上手动核对。暂停后需要重新授权并重新查询。
-4. 如在登记时显式追加 `--suggest-mapping`，仅在查询结果列名不匹配时允许本机配置的模型接收筛选后的列名，建议映射。先用 `ivyea node member --app sellersprite --approve` 逐个核对字段和单位，输入 `APPROVE` 后才更新本机版本。旧查询不会重试。没有列名或工具页本身变更时需重新登记。
-5. 关闭工作台授权会取消在途查询。`ivyea node member --app sellersprite --disable` 清除本机登记。可把名称换为 `helium10`。这两项操作均不会清除浏览器登录状态，需要退出时请先在专用窗口中手动登出。
+### 怎么确认查对了
 
-当前仅用离线站点样本和真实 Chrome 验证浏览器逻辑。不同会员套餐、地区、工具布局和登录流程仍需在获准的电脑上检查。见 [ADR-0048](decisions/0048-member-browser.md)。
+- 先去工作台「使用说明」试离线演示。实际查询在「查数据」里选已登记的来源和站点，填一个十位 ASIN 或一个完整关键词。点「按需查一次」。在结果里核对来源、站点和采集时间，重复查询应显示「已复用」。电脑离线时，授权仍有效的记录可以继续用。
+- 工具页必须显示站点、一个明确的查询框和查询按钮。领星使用 Listing 列表，按 ASIN 搜索。保持店铺、ASIN、MSKU 与 FBA 可售、近 30 天销量或售价中的至少一项可见。同一店铺有多条匹配时会停止。可查看[领星商品列表说明](https://www.lingxing.com/help/article/listing1)。
+- 服务端和电脑各自按 UTC 日计数，单个来源各允许设置 1 至 40 次，哪边先达到上限就停。派发尝试即可能计数。遇到登录失效、锁屏、站点或数据无法核实，先解决原因，再登记并恢复授权。任务不会自动重试。
+- 电脑在 `IVYEA_HOME/member` 下为每家保留独立目录。不要同步或分享该目录。心跳只上报来源、类别和站点等能力，不含店铺名单。领星只从可见表格提取请求所指的那一条，与请求对象一起交回工作台。
+- 仅卖家精灵和 Helium 10 可显式加 `--suggest-mapping`，在字段变化时把筛选后的列名交给本机配置的模型。先用 `ivyea node member --app sellersprite --approve` 逐项核实列名和单位，输入 `APPROVE` 才更新映射。无可用列名或工具页变化时需重新登记。
+- 如需刊登，先结束只读节点，再用单独允许领星填表的常规节点与工作台的刊登流程。核对店铺、商品、页面与提交内容。只读模式无法上传。
+
+已用真实 Chrome 和离线样本检查查询路径。实际站点的套餐、界面及 Windows 控件兼容性需要在获准的电脑上核对。见 [ADR-0048](decisions/0048-member-browser.md) 和 [ADR-0050](decisions/0050-warehouse-read-only.md)。

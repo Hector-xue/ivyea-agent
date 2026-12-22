@@ -11,16 +11,19 @@ from . import mapping
 WARN = re.compile(r"verify (?:that )?you are human|captcha|unusual activity|suspicious activity|account (?:warning|locked|suspended)"
                   r"|too many requests|sign in to continue|security verification|验证码|登录过期|账号异常|账号警告|账户警告|安全验证|访问频繁|人机验证|请先登录", re.I)
 NAMES = {
-    "asin": re.compile(r"\bASINs?\b|商品编号|产品编号", re.I),
+    "asin": re.compile(r"(?<![a-z0-9])ASINs?(?![a-z0-9])|商品编号|产品编号", re.I),
     "keyword": re.compile(r"keywords?|关键词|关键字", re.I),
 }
 SUBMIT = re.compile(r"^(查询|搜索|开始查询|开始搜索|立即查询|获取关键词|查找关键词|search|find keywords|get keywords|analyze keywords|search products|apply filters)$", re.I)
-SITES = {"US": ("美国", "美国站", "United States"), "DE": ("德国站", "Germany"),
-         "UK": ("英国站", "United Kingdom"), "JP": ("日本站", "Japan"), "CA": ("加拿大站", "Canada")}
+SITES = mapping.SITES
 
 
 class Halt(ValueError):
     """只带固定的提示语，不能将浏览器的异常正文传给工作台。"""
+
+
+class NotReady(Halt):
+    """站点或控件尚未显示。只允许在输入前短暂等待。"""
 
 
 class Changed(Halt):
@@ -48,7 +51,10 @@ def profile(directory, channel):
 
 
 def _visible(loc):
-    return [loc.nth(i) for i in range(min(12, loc.count())) if loc.nth(i).is_visible()]
+    count = loc.count()
+    if count > 24:
+        raise Halt("页面有过多候选项，无法唯一核对。请缩小页面范围后重新登记")
+    return [loc.nth(i) for i in range(count) if loc.nth(i).is_visible()]
 
 
 def guard(page, provider, site, *, verify_site=True):
@@ -72,6 +78,8 @@ def guard(page, provider, site, *, verify_site=True):
                getComputedStyle(e).visibility === 'visible').map(e => e.innerText)""")
         confirmed = {labels[label] for text in current + shown if text
                      and (label := text.strip().casefold()) in labels}
+        if not confirmed:
+            raise NotReady("工具页没有显示当前亚马逊站点，请检查站点选择")
         if confirmed != {site}:
             raise Halt("无法从专用浏览器核实当前亚马逊站点，已停止")
 
@@ -83,6 +91,8 @@ def search_controls(page, kind):
         if boxes:
             break
     buttons = _visible(page.get_by_role("button", name=SUBMIT))
+    if not boxes or not buttons:
+        raise NotReady("未找到会员查询框或查询按钮，请在电脑上检查工具页")
     if len(boxes) != 1 or len(buttons) != 1:
         raise Halt("没有唯一匹配的会员查询框或查询按钮，请在电脑上检查工具页")
     box = boxes[0]
@@ -134,15 +144,26 @@ def _result(response, provider, origin):
     return mapping.records(payload)
 
 
+def _wait_for_tool(page, provider, kind, site, recipe, check):
+    deadline = time.monotonic() + 7
+    while True:
+        check()
+        try:
+            guard(page, provider, site)
+            if mapping.page_path(provider, page.url) != recipe["page"]:
+                raise Halt("已偏离登记的工具页，请在本机核实")
+            return search_controls(page, kind)
+        except NotReady:
+            if time.monotonic() >= deadline:
+                raise
+            page.wait_for_timeout(250)
+
+
 def lookup(page, provider, kind, query, site, recipe, check, *, timeout=22):
     """普通页面请求由网站自己发出。不复制或重放请求，不读取用户名、密码、Cookie 或授权头。"""
     check()
     page.goto(recipe["page"], wait_until="domcontentloaded", timeout=20000)
-    page.wait_for_timeout(600)
-    guard(page, provider, site)
-    if mapping.page_path(provider, page.url) != recipe["page"]:
-        raise Halt("已偏离登记的工具页，请在本机核实")
-    box, button = search_controls(page, kind)
+    box, button = _wait_for_tool(page, provider, kind, site, recipe, check)
     pending, columns = [], set()
     origin = urlsplit(page.url).netloc
     seen_before = table_rows(page, query)[0]
@@ -151,7 +172,9 @@ def lookup(page, provider, kind, query, site, recipe, check, *, timeout=22):
     guard(page, provider, site)
     if mapping.page_path(provider, page.url) != recipe["page"] or box.input_value().strip() != query:
         raise Halt("目标搜索词已改变")
-    page.on("response", lambda response: pending.append(response))
+    # 店铺页不监听响应。只读取当前视图里可核对店铺、ASIN 和 MSKU 的一行。
+    if provider != "lingxing":
+        page.on("response", lambda response: pending.append(response))
     check()
     button.click()
     deadline = time.monotonic() + timeout
@@ -159,6 +182,8 @@ def lookup(page, provider, kind, query, site, recipe, check, *, timeout=22):
         page.wait_for_timeout(450)
         check()
         guard(page, provider, site)
+        if provider == "lingxing" and mapping.page_path(provider, page.url) != recipe["page"]:
+            raise Halt("已离开登记的领星列表页，请在本机核对")
         found = []
         while pending:
             rows = _result(pending.pop(0), provider, origin)
@@ -174,9 +199,14 @@ def lookup(page, provider, kind, query, site, recipe, check, *, timeout=22):
         if found:
             raise Changed(sorted(columns)[:48])
         rows, headers = table_rows(page, query)
-        columns.update(mapping.safe_keys(headers))
-        item = mapping.match(provider, kind, query, site, rows, recipe.get("mapping"))
+        if provider == "lingxing":
+            item = mapping.shop_item(query, site, recipe["shop"], rows)
+        else:
+            columns.update(mapping.safe_keys(headers))
+            item = mapping.match(provider, kind, query, site, rows, recipe.get("mapping"))
         if item and rows != seen_before:
             guard(page, provider, site)
             return item, "visible-grid"
+    if provider == "lingxing":
+        raise Halt("无法核对领星商品。请检查店铺、站点、ASIN 和 MSKU，确认查询后仅有一行匹配且有可读指标")
     raise Changed(sorted(columns)[:48])

@@ -215,3 +215,122 @@ def test_member_cli_defaults_to_abort_without_explicit_grant(tmp_path):
     text = "\n".join(screen.display)
     assert p.returncode == 1 and "ALLOW" in text and "风险" in text
     assert not (tmp_path / "member").exists()
+
+
+LX = "https://erp.lingxing.com/#/amazon/listing"
+SHOP = "Sample-US"
+LX_ROW = {"店铺": SHOP, "ASIN": ASIN, "MSKU": "A-01", "近30天销量": "13", "FBA可售": "0",
+          "售价": "$13.10", "账号": "private", "电话": "hidden", "订单号": "unused"}
+
+
+def test_lingxing_visible_business_row_must_be_unique_and_match_shop():
+    item = mapping.shop_item(ASIN, "US", SHOP, [LX_ROW, dict(LX_ROW, 店铺="Other")])
+    assert item == {"msku": "A-01", "units_30d": 13, "price": 13.10, "fba_available": 0}
+    for rows in [[dict(LX_ROW, 店铺="Other")], [dict(LX_ROW, 站点="CA")], [dict(LX_ROW, ASIN="wrong")],
+                 [dict(LX_ROW, MSKU="")], [LX_ROW, dict(LX_ROW, MSKU="B")],
+                 [{"ASIN": ASIN, "店铺": SHOP, "MSKU": "X", "销量": "80"}]]:
+        assert mapping.shop_item(ASIN, "US", SHOP, rows) is None
+    assert not mapping.propose("lingxing", "asin", ["ASIN"], lambda *_: pytest.fail("店铺字段禁止给模型"))
+    assert mapping.page_path("lingxing", LX + "?sid=123&token=x") == LX
+    with pytest.raises(ValueError):
+        mapping.page_path("lingxing", "https://erp.lingxing.com/#/account/session")
+
+
+def test_lingxing_local_grant_stays_on_pc(monkeypatch):
+    monkeypatch.setattr(member.importlib.util, "find_spec", lambda name: True)
+    recipe = {"page": LX, "revision": 1, "shop": SHOP}
+    member._save("lingxing", {"enabled": True, "channel": "chrome", "limit": 10,
+                              "recipes": {"asin:US:" + SHOP: recipe, "keyword:US": recipe}})
+    assert member.scopes() == ["lingxing:asin:US"]
+    assert member.enabled_types() == ["member.lingxing"]
+    t = dict(task(), type="member.lingxing")
+    for extra in ({}, {"shop": "other"}, {"shop": SHOP, "kind": "keyword"},
+                  {"shop": SHOP, "url": LX}, {"shop": "a@b.com"}):
+        obj = dict(t, params={**t["params"], **extra})
+        assert not member.run(obj, runner.Hooks())["ok"]
+    monkeypatch.setattr(browser, "profile", fake)
+    monkeypatch.setattr(browser, "lookup", lambda *a: ({"msku": "A-01", "fba_available": 0}, "visible-grid"))
+    t["params"]["shop"] = SHOP
+    out = member.run(t, runner.Hooks())
+    assert out["ok"] and out["result"]["shop"] == SHOP and LX not in str(out)
+
+
+def test_lingxing_registration_and_real_visible_grid(chrome, monkeypatch):
+    ctx = chrome.new_context(service_workers="block")
+    calls = []
+    page = ctx.new_page()
+    def route(r):
+        calls.append(r.request.url)
+        html = """<p>美国站</p><input placeholder="请输入ASIN"/><button>查询</button><main></main>
+        <script>document.querySelector('button').onclick=()=>{document.querySelector('main').innerHTML=
+        '<table><tr><th>店铺</th><th>ASIN</th><th>MSKU</th><th>FBA可售</th><th>订单</th></tr>'+
+        '<tr><td>Other</td><td>B0ABC00123</td><td>other-sku</td><td>999</td><td>hidden</td></tr>'+
+        '<tr><td>Sample-US</td><td>B0ABC00123</td><td>A-01</td><td>0</td><td>hidden</td></tr></table>'}
+        </script>"""
+        return r.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+    ctx.route("**/*", route)
+    @contextmanager
+    def launch(*args):
+        yield page
+    monkeypatch.setattr(browser, "profile", launch)
+    def replies():
+        yield "ALLOW"
+        page.goto(LX)
+        yield ""
+        yield SHOP
+        yield "SAVE"
+    answers = replies()
+    monkeypatch.setattr("builtins.input", lambda *a: next(answers))
+    try:
+        args = SimpleNamespace(app="lingxing", approve=False, disable=False, site="US", lookup="asin",
+                               limit=10, browser="chrome", suggest_mapping=False)
+        assert member.configure(args) == 0
+        recipe = member._read("lingxing")["recipes"]["asin:US:" + SHOP]
+        assert recipe["page"] == LX
+        result = browser.lookup(page, "lingxing", "asin", ASIN, "US", recipe, lambda: None, timeout=2)
+        assert result == ({"msku": "A-01", "fba_available": 0}, "visible-grid")
+        assert all(url.startswith("https://erp.lingxing.com/") for url in calls)
+    finally:
+        ctx.close()
+
+
+def test_helium_keyword_waits_for_site_then_reads_one_row(chrome):
+    url = "https://members.helium10.com/keywords"
+    ctx = chrome.new_context(service_workers="block")
+    page = ctx.new_page()
+    calls = []
+
+    def route(r):
+        calls.append(r.request.url)
+        html = """<main></main><script>
+        setTimeout(()=>{
+          document.body.insertAdjacentHTML("beforeend",'<p>United States</p>'+
+            '<input type="search" aria-label="Enter a keyword"><button>Get Keywords</button>')
+          document.querySelector('button').onclick=()=>{
+            if (document.querySelector('input').value !== 'travel bag') return;
+            document.querySelector('main').innerHTML='<table><tr><th>Keyword Phrase</th><th>Search Volume</th></tr>'+
+            '<tr><td>travel bags</td><td>95,201</td></tr><tr><td>travel bag</td><td>7,654</td></tr></table>'
+          }
+        }, 1100);</script>"""
+        r.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+
+    ctx.route("**/*", route)
+    try:
+        result = browser.lookup(page, "helium10", "keyword", "travel bag", "US",
+                                {"page": url}, lambda: None, timeout=2)
+        assert result == ({"monthly_search_volume": 7654}, "visible-grid")
+        assert calls == [url]
+    finally:
+        ctx.close()
+
+
+def test_shop_matching_does_not_ignore_rows_after_the_first_screen(chrome):
+    assert mapping.valid_shop("Monkey Store-US")
+    ctx = chrome.new_context()
+    try:
+        page = ctx.new_page()
+        page.set_content("<table><tr><th>ASIN</th></tr>" + f"<tr><td>{ASIN}</td></tr>" * 25 + "</table>")
+        with pytest.raises(browser.Halt, match="过多候选项"):
+            browser.table_rows(page, ASIN)
+    finally:
+        ctx.close()

@@ -1,4 +1,4 @@
-"""会员数据只提取请求对应的公开商品指标。原始响应、身份信息和页面内容不进入工作台。"""
+"""只提取请求对应的指标。领星只看指定店铺的可见表格，原始响应和凭据不进入工作台。"""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,13 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 SOURCES = {
+    "lingxing": {
+        "hosts": ("erp.lingxing.com",),
+        "asin": {"asin": ("ASIN",), "msku": ("MSKU", "Merchant SKU"),
+                 "fba_available": ("FBA可售", "FBA可售库存", "FBA Available"),
+                 "units_30d": ("近30天销量", "近30日销量", "30天销量", "Units sold (30 days)"),
+                 "price": ("售价", "Price")},
+    },
     "sellersprite": {
         "hosts": ("www.sellersprite.com", "sellersprite.com", "cn.sellersprite.com"),
         "asin": {"asin": ("asin", "ASIN"), "title": ("title", "productTitle", "商品标题", "标题"),
@@ -30,6 +37,12 @@ SOURCES = {
 DOMAINS = {"US": "amazon.com", "CA": "amazon.ca", "UK": "amazon.co.uk", "DE": "amazon.de",
            "FR": "amazon.fr", "IT": "amazon.it", "ES": "amazon.es", "JP": "amazon.co.jp",
            "AU": "amazon.com.au", "MX": "amazon.com.mx", "IN": "amazon.in", "BR": "amazon.com.br"}
+SITES = {"US": ("美国", "美国站", "United States"), "DE": ("德国", "德国站", "Germany"),
+         "UK": ("英国", "英国站", "United Kingdom"), "JP": ("日本", "日本站", "Japan"),
+         "CA": ("加拿大", "加拿大站", "Canada"), "FR": ("法国", "法国站", "France"),
+         "IT": ("意大利", "意大利站", "Italy"), "ES": ("西班牙", "西班牙站", "Spain"),
+         "AU": ("澳大利亚", "澳洲站", "Australia"), "MX": ("墨西哥", "墨西哥站", "Mexico"),
+         "IN": ("印度", "印度站", "India"), "BR": ("巴西", "巴西站", "Brazil")}
 RESTRICTED = re.compile(r"token|session|cookie|auth|password|account|user|login|billing|payment|profile|email|credit|"
                         r"bearer|secret|sign[\W_]*in|key(?!word)|customer|purchase|address|mobile|phone|订单|登录|账号|"
                         r"密码|密钥|邮箱|付款|余额|额度|客户", re.I)
@@ -38,12 +51,28 @@ METRIC = re.compile(r"asin|keyword|phrase|product|title|brand|review|price|searc
 FIELD = re.compile(r"[\w ()\-./%]{1,60}", re.UNICODE)
 
 
+def valid_shop(name):
+    return (isinstance(name, str) and name == name.strip() and name.isprintable()
+            and bool(re.fullmatch(r"[\w .()（）&+\-]{1,64}", name)))
+
+
+def recipe_key(kind, site, shop=""):
+    return f"{kind}:{site}" + (f":{shop}" if shop else "")
+
+
 def page_path(provider: str, url: str) -> str:
     p = urlsplit(url)
     if (p.scheme != "https" or p.netloc not in SOURCES[provider]["hosts"] or RESTRICTED.search(p.path)
             or not re.fullmatch(r"/[a-zA-Z0-9_./-]{0,150}", p.path) or ".." in p.path
             or re.search(r"[A-Za-z0-9]{28}|\d{7}", p.path)):
         raise ValueError("只允许会员站点内的固定工具页面，请先手动完成登录和站点选择")
+    # 单页应用常用 #/path。仅保留固定导航路径，不保存查询参数或锚点里的身份信息。
+    route = p.fragment.split("?", 1)[0]
+    if route.startswith("/"):
+        if (not re.fullmatch(r"/[a-zA-Z0-9_./-]{1,150}", route) or ".." in route or "//" in route
+                or RESTRICTED.search(route) or re.search(r"[A-Za-z0-9]{28}|\d{7}", route)):
+            raise ValueError("请打开不含账号或临时标识的工具页")
+        return f"https://{p.netloc}{p.path}#{route}"
     return f"https://{p.netloc}{p.path}"
 
 
@@ -87,7 +116,7 @@ def _value(row, names, field):
         raw = row.get(name)
         if not isinstance(raw, (str, float, int)) or isinstance(raw, bool):
             continue
-        if field in {"title", "brand", "keyword", "asin"}:
+        if field in {"title", "brand", "keyword", "asin", "msku"}:
             s = str(raw).strip()
             if s and len(s) <= 500 and s.isprintable() and not re.search(r"@|https?://|Bearer\s", s, re.I):
                 return s
@@ -117,7 +146,40 @@ def records(payload):
     return out
 
 
+def shop_item(query, site, shop, rows):
+    """领星表格里一个店铺的一个 ASIN 可能对应多个 MSKU。无法唯一确定时不选第一行。"""
+    if not valid_shop(shop):
+        return None
+    fields = SOURCES["lingxing"]["asin"]
+    candidates = []
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("ASIN", "")).strip().upper() != query:
+            continue
+        shops = [row[k] for k in ("店铺", "店铺名称", "Store", "Store name") if k in row]
+        if not shops or any(value != shop for value in shops):
+            continue
+        labels = {value.casefold() for value in (site, DOMAINS[site], *SITES.get(site, ()))}
+        if any(str(row[k]).casefold() not in labels for k in
+               ("站点", "site", "marketplace", "Marketplace") if k in row):
+            continue
+        candidates.append(row)
+    if len(candidates) != 1:
+        return None
+    result = {}
+    for field, names in fields.items():
+        if field == "asin":
+            continue
+        value = _value(candidates[0], names, field)
+        if value is not None:
+            result[field] = value
+    if not re.fullmatch(r"[\w .()（）&+\-/#]{1,100}", result.get("msku", "")) or len(result) < 2:
+        return None
+    return result
+
+
 def match(provider: str, kind: str, query: str, site: str, rows: list, extra=None):
+    if provider == "lingxing":
+        return None
     fields = SOURCES[provider][kind]
     matches = []
     for row in rows:
@@ -143,7 +205,7 @@ def match(provider: str, kind: str, query: str, site: str, rows: list, extra=Non
 
 
 def validate_mapping(provider, kind, columns, mapping):
-    if not isinstance(mapping, dict) or not mapping or len(mapping) > 8:
+    if provider == "lingxing" or not isinstance(mapping, dict) or not mapping or len(mapping) > 8:
         return {}
     for field, col in mapping.items():
         if (field not in SOURCES[provider][kind] or field == kind or not allowed_name(col)
@@ -154,7 +216,7 @@ def validate_mapping(provider, kind, columns, mapping):
 
 def propose(provider, kind, columns, brain):
     """模型只能在脱敏的列名里选择，不能改变查询对象、站点、路径或执行动作。"""
-    if not columns or not brain or not all(allowed_name(k) for k in columns):
+    if provider == "lingxing" or not columns or not brain or not all(allowed_name(k) for k in columns):
         return {}
     fields = sorted(set(SOURCES[provider][kind]) - {kind})
     prompt = ("从以下公开列名中匹配商品或关键词指标。只回答 JSON 对象，键必须来自字段，值为一个列名。"

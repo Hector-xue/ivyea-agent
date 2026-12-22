@@ -8,7 +8,7 @@ def register(sub):
                    choices=["status", "pair", "forget", "run", "local", "mcp", "bar", "scripts", "bench", "member"])
     p.add_argument("--server", help="工作台地址，如 https://ops.example.com")
     p.add_argument("--once", action="store_true", help="只尝试领一次，不等待")
-    p.add_argument("--app", help="应用，如 lingxing、seller_central、ads_console，会员为 sellersprite 或 helium10")
+    p.add_argument("--app", help="应用，如 lingxing、seller_central、ads_console，网页取数用 sellersprite、helium10 或 lingxing")
     p.add_argument("--goal", help="本机任务目标。留空只读取指定窗口")
     p.add_argument("--mode", choices=("dry", "background", "takeover"), default="dry",
                    help="本机任务默认只演练。接管模式须在本机允许")
@@ -23,6 +23,7 @@ def register(sub):
     p.add_argument("--limit", type=int, default=10, help="会员账号的本机每日次数上限")
     p.add_argument("--browser", choices=("msedge", "chrome"), default="msedge", help="专用浏览器")
     p.add_argument("--disable", action="store_true", help="在本机关闭指定会员来源")
+    p.add_argument("--member-only", action="store_true", help="只接收已登记的网页只读查询和本机允许的连通测试")
     p.add_argument("--suggest-mapping", action="store_true", help="允许已配置的模型根据列名建议映射，仍需人工确认")
     p.set_defaults(func=main)
 
@@ -39,10 +40,14 @@ def main(args):
     try:
         if (args.report or args.steps_file) and args.action != "scripts":
             raise ValueError("--report 和 --steps-file 仅限 node scripts")
+        if args.member_only and args.action not in ("pair", "run", "status"):
+            raise ValueError("--member-only 只用于 node pair、run 或 status")
         from . import member
         if args.action == "member":
             return member.configure(args)
         cfg = gate.load()
+        if args.member_only:
+            cfg = gate.Config(types=tuple(t for t in cfg.types if t == "desk.ping"), apps={})
         with StopSignal() as stop:
             driver = UIADriver(cfg, stop)
             if args.action == "status":
@@ -74,6 +79,8 @@ def main(args):
                         node.remember_verified(url, token)
                         print("已配对 · " + name)
                         return 0
+                    if args.member_only:
+                        print("数据仓只读模式。仅接受已登记的网页查询和已允许的连通测试。", flush=True)
                     print("电脑节点正在连接。连按两次 Esc 或按 Ctrl+C 退出。", flush=True)
                     worker.loop(args.once)
                     return 0
