@@ -4555,6 +4555,9 @@ def build_parser() -> argparse.ArgumentParser:
     plx.add_argument("value", nargs="?", help="operate 的 on/off/status；cache 的 clear")
     plx.set_defaults(func=_cmd_lingxing)
 
+    from .desk.cli import register as register_node
+    register_node(sub)
+
     prl = sub.add_parser("relay", help="飞书接收端（卡片按钮 + 飞书对话）：run / status / install")
     prl.add_argument("action", nargs="?", default="status",
                      choices=["status", "run", "install"])
