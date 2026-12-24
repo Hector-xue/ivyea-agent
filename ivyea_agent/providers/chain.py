@@ -20,6 +20,16 @@ class ChainProvider(LLMProvider):
         self.api_key = members[0][0].api_key
         self._narrate = narrate or (lambda s: None)
 
+    @property
+    def reasoning_effort(self) -> str:
+        return getattr(self.members[0][0], "reasoning_effort", "auto")
+
+    @reasoning_effort.setter
+    def reasoning_effort(self, value: str) -> None:
+        # 真正发请求的是成员，不能只给外层对象赋值。
+        for provider, _ in self.members:
+            provider.reasoning_effort = value
+
     def _note(self, label: str, err) -> None:
         self._narrate(f"\033[33m[降级] {label} 失败（{str(err)[:80]}），切下一个模型…\033[0m")
 

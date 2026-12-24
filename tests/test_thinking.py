@@ -59,6 +59,29 @@ def test_default_setting_changes_nothing(ivyea_home):
         assert provider.reasoning_effort == "high"
 
 
+def test_effort_applies_to_both_primary_and_fallback():
+    from ivyea_agent.providers.chain import ChainProvider
+
+    class Model(FakeProvider):
+        model = "test"
+        api_key = ""
+
+    a, b = Model(), Model()
+    chain = ChainProvider([(a, "primary"), (b, "fallback")])
+    ctx = ToolContext(workspace=".", route_lane="work", effort_override="medium")
+    assert thinking.apply_to(chain, ctx) == "medium"
+    assert a.reasoning_effort == b.reasoning_effort == chain.reasoning_effort == "medium"
+
+
+def test_advertised_efforts_match_transports():
+    basic = ["low", "medium", "high"]
+    assert thinking.supported_levels({"model": "deepseek-flash"}) == []
+    assert thinking.supported_levels({"model": "deepseek-reasoner"}) == basic
+    assert thinking.supported_levels({"kind": "anthropic", "model": "claude-sonnet-4"}) == basic
+    assert thinking.supported_levels({"api_mode": "gemini_native", "model": "gemini-2.5-pro"}) == basic
+    assert thinking.supported_levels({}) == []
+
+
 def test_apply_to_tolerates_a_frozen_provider():
     class Frozen:
         __slots__ = ()

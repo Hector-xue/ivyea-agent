@@ -80,6 +80,7 @@ class ToolContext:
     navigation_since_read: int = 0
     executed_writes: bool = False                              # 本轮真的下过写指令（广告执行等），供收尾自查门禁判定
     route_lane: str = ""                                       # 本轮路线（routing.classify）：chat|board|work，供思考深度自适应
+    effort_override: str = ""       # 这一次请求指定的推理档位，不改全局设置
     thinking_effort: str = ""                                  # 本轮实际生效的思考深度（运行时填，展示层读）
     progress_reporting_disabled: bool = False                  # 只读子 agent 等内部执行不展示主任务汇报
     progress_required: bool = False                            # 复杂/多步任务启用结构化汇报闭环

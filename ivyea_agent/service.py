@@ -21,7 +21,7 @@ from . import (
     knowledge_governance, knowledge_quality, knowledge_sync, live_turn, memory, memory_reflect,
     memory_store, models, structured,
     progress_reporting, retrieval, routing, security, self_manage, sessions, skills, stream_json,
-    task_runner, task_scope, traces, transcript, turn_inbox, workspace,
+    task_runner, task_scope, thinking, traces, transcript, turn_inbox, workspace,
 )
 from .agent_tools import ToolContext
 
@@ -161,6 +161,7 @@ def _model_snapshot(model_cfg: dict[str, Any]) -> dict[str, Any]:
         "auth_type": model_cfg.get("auth_type", ""),
         "key_status": models.key_status(provider),
         "capabilities": models.provider_capabilities(provider),
+        "reasoning_levels": thinking.supported_levels(model_cfg),
         "badges": models.capability_badges(provider),
     }
 
@@ -695,6 +696,13 @@ class ModelOverrideError(ValueError):
         super().__init__(detail)
         self.code = code
         self.detail = detail
+
+
+def _turn_effort(payload: dict[str, Any], model_cfg: dict[str, Any]) -> str:
+    level = str(payload.get("reasoning_effort") or "").strip()
+    if level and level not in thinking.supported_levels(model_cfg):
+        raise ModelOverrideError("unsupported_effort", "所选模型不支持这个推理档位，请改为跟随默认。")
+    return level
 
 
 def _turn_model_config(payload: dict[str, Any], *,
@@ -1691,6 +1699,7 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
     try:
         model_cfg, api_key, _model_overridden = _turn_model_config(
             payload, allow_keyless=provider is not None)
+        effort = _turn_effort(payload, model_cfg)
     except ModelOverrideError as exc:
         return {"ok": False, "error": exc.code, "detail": exc.detail, "model": health()["model"]}
     if _model_requires_key(model_cfg) and not api_key and provider is None:
@@ -1718,6 +1727,7 @@ def chat_run(payload: dict[str, Any], provider: Any | None = None) -> dict[str, 
         ctx.ops_context = dict(payload.get("ops_context") or {})
     ctx.session_id = _checked_session_id(payload.get("session_id"))
     ctx.turn_model = str(model_cfg.get("model") or "")
+    ctx.effort_override = effort
     ctx.turn_id = str(payload.get("turn_id") or "")
     if payload.get("workspace"):
         ctx.workspace_declared = str(payload.get("workspace") or "")
@@ -1844,6 +1854,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
     try:
         model_cfg, api_key, _model_overridden = _turn_model_config(
             payload, allow_keyless=provider is not None)
+        effort = _turn_effort(payload, model_cfg)
     except ModelOverrideError as exc:
         data = {"ok": False, "error": exc.code, "detail": exc.detail, "model": health()["model"]}
         send("error", data)
@@ -1885,6 +1896,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
         ctx.ops_context = dict(payload.get("ops_context") or {})
     ctx.session_id = _checked_session_id(payload.get("session_id"))
     ctx.turn_model = str(model_cfg.get("model") or "")
+    ctx.effort_override = effort
     ctx.turn_id = str(payload.get("turn_id") or "")
     # 调用方显式给了工作区 = 一条边界，范围锁定只能在里面收窄，不能往上放宽。
     if payload.get("workspace"):
@@ -1962,6 +1974,7 @@ def _chat_stream(payload: dict[str, Any], send_to_client: Any, provider: Any | N
     send("start", {"ok": True, "session_id": ctx.session_id, "read_only": bool(plan_mode),
                    "goal_mode": bool(getattr(ctx, "goal_mode", False)),
                    "approval": approval_mode,
+                   **({"reasoning_effort": effort} if effort else {}),
                    "lane": route.lane, "lane_reason": route.reason,
                    "model": _model_snapshot(model_cfg)})
 
@@ -2871,7 +2884,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, amazon_config_get())
             return
         if parsed.path == "/v1/model":
-            self._json(200, {"ok": True, "model": health()["model"]})
+            name = _first(qs, "model")
+            if name:
+                # 按轮选模型时只查能力，不刷新订阅令牌或切换主脑。
+                selected = models.by_id(name)
+                self._json(200, {"ok": bool(selected), "model": {
+                    "model": (selected or {}).get("model", ""),
+                    "reasoning_levels": thinking.supported_levels(selected or {}),
+                }})
+            else:
+                self._json(200, {"ok": True, "model": health()["model"]})
             return
         if parsed.path == "/v1/auth":
             self._json(200, auth_status())

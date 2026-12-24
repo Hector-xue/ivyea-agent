@@ -402,6 +402,7 @@ ivyea mcp doctor            # 检查 transport / dataSource / writeActions / 安
 
 ```bash
 ivyea chat -p "分析 B0XXXX 广告并给方案" --output-format stream-json   # 逐行 NDJSON 事件
+ivyea chat -p "核对这两份明细" --effort high                           # 仅本次指定推理档位，限支持的模型
 ivyea chat -p "..." --resume <session_id>                              # 续接多轮会话
 ivyea chat -p "..." --permission-mode policy                          # 按 ~/.ivyea/policy.json 自动判定
 ```
