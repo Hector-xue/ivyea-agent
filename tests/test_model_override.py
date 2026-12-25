@@ -135,6 +135,30 @@ def test_stream_with_model_reports_that_model(svc, monkeypatch):
     assert provider.calls == 1
 
 
+@pytest.mark.parametrize("level", ["low", "medium", "high"])
+def test_turn_effort_reaches_provider_without_mutating_defaults(svc, ivyea_home, level):
+    from ivyea_agent import config
+
+    config.set_setting("reasoning_effort", "adaptive")
+    payload = {"model": "deepseek:deepseek-reasoner", "reasoning_effort": level}
+    result, provider, events = _stream(svc, **payload)
+    assert result["ok"], result
+    assert next(d for e, d in events if e == "start")["reasoning_effort"] == level
+    assert provider.calls == 1 and provider.reasoning_effort == level
+    other = _EchoProvider()
+    result = svc.chat_run({"message": "你好", "persist": False, **payload}, provider=other)
+    assert result["ok"] and other.reasoning_effort == level
+    assert config.get_setting("reasoning_effort") == "adaptive"
+
+
+def test_unsupported_effort_stops_before_model_call(svc):
+    for model, level in [("deepseek:deepseek-reasoner", "xhigh"), ("openrouter:x-ai/grok-4.6", "high")]:
+        result, provider, events = _stream(svc, model=model, reasoning_effort=level)
+        assert result["error"] == "unsupported_effort"
+        assert [e for e, _d in events] == ["error"]
+        assert provider.calls == 0
+
+
 def test_run_with_bad_model_errors(svc):
     out = svc.chat_run({"message": "你好", "persist": False, "model": "custom:x"},
                        provider=_EchoProvider())

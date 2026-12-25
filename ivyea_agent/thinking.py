@@ -42,6 +42,21 @@ _LANE_EFFORT = {
 }
 
 
+def supported_levels(model_cfg: dict[str, Any]) -> list[str]:
+    """只公布当前适配器能真正下发的档位。未知模型保留自己的默认行为。"""
+    mode = model_cfg.get("api_mode")
+    model = str(model_cfg.get("model") or "")
+    kind = model_cfg.get("kind") or "openai"
+    supported = mode == "codex_responses" or kind == "anthropic"
+    if mode == "gemini_native":
+        from .providers.gemini_provider import _thinking_config
+        supported = _thinking_config(model, "high") is not None
+    elif kind == "openai" and mode in (None, "", "chat_completions"):
+        from .providers.openai_compat import _reasoning_effort_for
+        supported = _reasoning_effort_for(model, "high") is not None
+    return ["low", "medium", "high"] if supported and model else []
+
+
 def resolve(setting: str, *, lane: str = "work", progress_required: bool = False,
             execution_expected: bool = False) -> str:
     """本轮实际用的思考深度。
@@ -58,6 +73,8 @@ def resolve(setting: str, *, lane: str = "work", progress_required: bool = False
 
 def resolve_for_context(ctx: Any, setting: str | None = None) -> str:
     """从 ToolContext 上读出判据并解析。设置读不到时按默认档，绝不抛。"""
+    if setting is None:
+        setting = getattr(ctx, "effort_override", "") or None
     if setting is None:
         try:
             from . import config
@@ -93,7 +110,8 @@ def apply_to(provider: Any, ctx: Any) -> str:
     effort = resolve_for_context(ctx)
     # 子 agent / 后台沉淀这类"内部轮次"不改共享 provider：它们没有自己的路线判断，
     # 改了只会把主线刚定好的档位覆盖掉。
-    if getattr(ctx, "progress_reporting_disabled", False):
+    # 任务台的短对话也会关闭进度汇报，但仍有独立的本轮档位。内部轮次不接收该覆盖。
+    if getattr(ctx, "progress_reporting_disabled", False) and not getattr(ctx, "effort_override", ""):
         try:
             ctx.thinking_effort = str(getattr(provider, "reasoning_effort", "") or "")
         except Exception:   # noqa: BLE001

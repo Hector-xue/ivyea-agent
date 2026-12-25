@@ -1890,6 +1890,12 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         task_id=getattr(args, "task_id", "") or "")
     if getattr(args, "asin", None):
         ctx.asin = args.asin
+    if getattr(args, "effort", None):
+        from . import thinking as _effort
+        if not _oneshot or args.effort not in _effort.supported_levels(cfg.get_model_config()):
+            print("--effort 需要使用 chat -p，且当前模型必须支持该推理档位。", file=sys.stderr)
+            return 2
+        ctx.effort_override = args.effort
     # `--goal`：非交互（-p / cron）也能进目标模式 —— 自然语言入口在终端里好用，
     # 但脚本调用方打不了那句话，缺了这个开关就等于"只有人能用"。
     if getattr(args, "goal", False):
@@ -5076,6 +5082,8 @@ def build_parser() -> argparse.ArgumentParser:
                      choices=["default", "policy", "approve-all"], default="default",
                      help="-p 无人值守审批档位：default=写工具即终止（现状）；policy=按 ~/.ivyea/policy.json "
                           "的 allow/deny 自动判定（单工具拒绝不终止整轮）；approve-all=全放行")
+    pch.add_argument("--effort", choices=["low", "medium", "high"],
+                     help="仅本次 chat -p 指定推理档位，不修改全局 /think 设置")
     pch.add_argument("--goal", action="store_true",
                      help="目标模式：先把指令拆成可验收的标准，然后自测自修循环到全部达成才停"
                           "（配合 -p 无人值守时建议同时给 --approve-all 和 config set chat_max_cost_cny）")
