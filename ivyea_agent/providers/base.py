@@ -5,7 +5,28 @@ P1 只用到「结构化复核」能力（单次/少次调用，无 ReAct 工具
 """
 from __future__ import annotations
 
-from typing import Optional
+import json
+from typing import Any, Optional
+
+
+def is_mcp_call(name: str) -> bool:
+    return name == "mcp_call_tool" or (isinstance(name, str) and name.startswith("mcp__"))
+
+
+def tool_arguments(name: str, value: Any, *, encoded: bool = False) -> dict | None:
+    """Only the wire envelope is JSON encoded. Never decode nested tool fields.
+
+    None marks an invalid MCP call for the agent loop. An empty dict would
+    turn a failed parse into a valid request for a tool without required keys.
+    """
+    if encoded and isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            value = None
+    if isinstance(value, dict):
+        return value
+    return None if is_mcp_call(name) else {}
 
 
 class LLMError(Exception):

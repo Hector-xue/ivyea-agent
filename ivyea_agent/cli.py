@@ -964,6 +964,16 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         if not spec:
             print(f"未找到 MCP 服务器 '{args.name}'（先 ivyea mcp add）", file=sys.stderr)
             return 2
+        arguments = {}
+        if args.action in ("call", "suggest") and args.args is not None:
+            try:
+                arguments = __import__("json").loads(args.args)
+            except ValueError as e:
+                print(f"--args 不是合法 JSON: {e}", file=sys.stderr)
+                return 2
+            if not isinstance(arguments, dict):
+                print("--args 必须是 JSON 对象", file=sys.stderr)
+                return 2
         try:
             client = MCPClient(spec)
             client.initialize()
@@ -987,19 +997,15 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             if not args.tool:
                 print("用法: ivyea mcp call|suggest <名称> <工具> [--args '{\"k\":\"v\"}']", file=sys.stderr)
                 return 2
-            arguments = {}
-            if args.args:
-                try:
-                    arguments = __import__("json").loads(args.args)
-                except Exception as e:
-                    print(f"--args 不是合法 JSON: {e}", file=sys.stderr)
-                    return 2
             res = client.call_tool(args.tool, arguments)
+            if isinstance(res, dict) and res.get("isError"):
+                print(__import__("json").dumps(res, ensure_ascii=False, indent=2))
+                return 1
             if args.action == "suggest":
                 suggestion = mcp_source.suggest_data_source(args.tool, arguments, res)
                 print(mcp_source.render_suggestion(suggestion))
                 return 0
-            print(__import__("json").dumps(res, ensure_ascii=False, indent=2)[:4000])
+            print(__import__("json").dumps(res, ensure_ascii=False, indent=2))
             return 0
         except MCPError as e:
             print(f"[MCP 错误] {e}", file=sys.stderr)

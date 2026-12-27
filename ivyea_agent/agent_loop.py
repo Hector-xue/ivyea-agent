@@ -21,6 +21,7 @@ from . import (budget as budget_mod, config, context, evidence_ledger, goal_mode
 from .agent_tools import (PARALLEL_SAFE, READONLY_TOOLS, TOOL_SCHEMAS, ToolContext,
                           ToolResult, dispatch_result)
 from .providers import LLMProvider
+from .providers.base import is_mcp_call
 
 SYSTEM_PROMPT = """你是 Ivyea Agent：既是资深亚马逊运营专家，也是合格的编码/工程助手——两类任务都是你的一等本职。按用户当前需求自然切换：运营就按运营流程走，写代码就按工程流程走。
 广告：run_patrol(巡检) → propose_actions(看动作) → execute_actions(逐条人工审批执行) → 必要时 rollback。
@@ -352,13 +353,17 @@ def _record_task_interruption(ctx: ToolContext, text: str, status: TurnStatus) -
         return
 
 
+def _invalid_mcp_arguments(tc: dict) -> bool:
+    return is_mcp_call(tc["name"]) and not isinstance(tc.get("arguments"), dict)
+
+
 def _append_tool_call_msg(messages: list, content, tool_calls: list) -> None:
     """回灌助手的 tool_calls 消息（OpenAI 格式）。"""
     messages.append({
         "role": "assistant", "content": content or None,
         "tool_calls": [{"id": tc["id"], "type": "function",
                         "function": {"name": tc["name"],
-                                     "arguments": json.dumps(tc["arguments"], ensure_ascii=False)}}
+                                     "arguments": json.dumps({} if _invalid_mcp_arguments(tc) else tc["arguments"], ensure_ascii=False)}}
                        for tc in tool_calls],
     })
 
@@ -642,8 +647,15 @@ def _dispatch_tool_calls(ctx: ToolContext, messages: list, status: TurnStatus, t
             status.observe_tool_result(tc["name"], res, tc.get("arguments"))
         return
     for tc in tool_calls:
+        # MCP 调用串行审批。无效入参仅为展示提供空对象，绝不交给工具执行。
+        invalid = _invalid_mcp_arguments(tc)
+        if invalid:
+            tc = {**tc, "arguments": {}}
         seq = announce(tc)
-        res, dur, blocked = _run_one(tc, ctx, guard)
+        if invalid:
+            res, dur, blocked = ToolResult(False, "MCP 参数必须是完整的 JSON 对象，本次未调用。"), 0, False
+        else:
+            res, dur, blocked = _run_one(tc, ctx, guard)
         _record_tool_result(ctx, messages, tc, res, dur, narrate, emit=emit, seq=seq,
                             blocked=blocked, guard=guard)
         status.observe_tool_result(tc["name"], res, tc.get("arguments"))

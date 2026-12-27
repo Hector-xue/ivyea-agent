@@ -1017,7 +1017,7 @@ def _fit_result(text: Any, ctx: ToolContext) -> str:
 
 
 def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
-    """派发工具并返回结构化结果：ok 反映是否抛异常（而非靠字符串猜），
+    """派发工具并返回结构化结果：ok 反映显式 MCP 失败或执行异常，
     异常时 text 是给模型看的简短信息、error 保留 traceback 供排障。
     这里是全部工具（并行/串行/子 agent）的统一收口，pre/post_tool_use 钩子挂在此处；
     没配 hooks.json 时 enabled() 为 False，零开销。"""
@@ -1026,9 +1026,11 @@ def dispatch_result(name: str, args: dict, ctx: ToolContext) -> ToolResult:
         # 工具表没挂不等于调不到：派发是按名字找的，所以子 agent 的边界必须在这里拦
         return ToolResult(False, f"这里不能用 {name}。可用：{'、'.join(sorted(allowed))}")
     if name.startswith("mcp__"):
+        if not isinstance(args, dict):
+            return ToolResult(False, "MCP 参数必须是 JSON 对象，本次未调用。")
         # 一等 MCP 工具只是换了个名字，权限、规则、审批全部走同一条路
         server, tool = tool_deferral.split_mcp(name)
-        name, args = "mcp_call_tool", {"server": server, "tool": tool, "arguments": args or {}}
+        name, args = "mcp_call_tool", {"server": server, "tool": tool, "arguments": args}
     fn = _DISPATCH.get(name)
     if not fn:
         return ToolResult(False, f"未知工具：{name}")
@@ -1072,7 +1074,8 @@ def _dispatch_inner(fn, name: str, args: dict, ctx: ToolContext) -> ToolResult:
         if not allowed:
             return ToolResult(False, f"pre_tool_use hook 拒绝：{reason}")
     try:
-        res = ToolResult(True, _fit_result(fn(args or {}, ctx), ctx))
+        output = fn(args or {}, ctx)
+        res = ToolResult(not isinstance(output, tools_general.MCPFailure), _fit_result(output, ctx))
         src = _taints(name, args or {})
         if src:
             ctx.tainted = src

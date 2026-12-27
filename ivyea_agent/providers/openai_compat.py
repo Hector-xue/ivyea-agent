@@ -10,7 +10,7 @@ from typing import Any, Iterable, Iterator
 import httpx
 
 from .base import (
-    LLMError, LLMProvider,
+    LLMError, LLMProvider, tool_arguments,
     RETRIES as _RETRIES, RETRYABLE_STATUS as _RETRYABLE, retry_backoff as _backoff,
 )
 
@@ -103,14 +103,16 @@ def parse_sse(lines: Iterable[str]) -> Iterator[dict]:
             fn = tc.get("function") or {}
             if fn.get("name"):
                 slot["name"] = fn["name"]
-            if fn.get("arguments"):
-                slot["arguments"] += fn["arguments"]
+            if fn.get("arguments") is not None:
+                chunk_args = fn["arguments"]
+                if isinstance(chunk_args, str) and isinstance(slot["arguments"], str):
+                    slot["arguments"] += chunk_args
+                else:
+                    # A non-string chunk cannot be spliced into a JSON string.
+                    slot["arguments"] = None
     final_tools = []
     for _, slot in sorted(tools.items()):
-        try:
-            args = json.loads(slot["arguments"] or "{}")
-        except Exception:
-            args = {}
+        args = tool_arguments(slot["name"], slot["arguments"], encoded=True)
         final_tools.append({"id": slot["id"], "name": slot["name"], "arguments": args})
     yield {"type": "final", "content": "".join(content_parts),
            "tool_calls": final_tools, "usage": usage}
@@ -180,10 +182,7 @@ class OpenAICompatProvider(LLMProvider):
         tool_calls = []
         for tc in (msg.get("tool_calls") or []):
             fn = tc.get("function", {})
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except Exception:
-                args = {}
+            args = tool_arguments(fn.get("name"), fn.get("arguments"), encoded=True)
             tool_calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
         # 用量要带回去：非流式这条路（子 agent 走的就是它）以前不报用量，成本闸形同虚设
         return {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls,
