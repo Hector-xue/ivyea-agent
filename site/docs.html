@@ -1,353 +1,175 @@
-<!DOCTYPE html>
-<html lang="zh">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Ivyea Agent · 文档中心</title>
-<meta name="description" content="Ivyea Agent 文档中心：安装、配置、广告巡检、领星 OpenAPI、知识库、Skills、MCP、审批写入、图片视觉、自动化和服务器部署。" />
-<link rel="stylesheet" href="kit/ivyea-kit.css?v=20261129">
-<style>
-  :root{
-    --bg:#f4f8f5; --line:rgba(12,40,26,.09); --line2:rgba(12,40,26,.15); --line3:rgba(12,40,26,.24);
-    --text:#08130d; --text2:#3c4f45; --text3:#5f7368; --green:#12a150;
-    --grad:linear-gradient(118deg,#0ea5a4 0%,#16a34a 48%,#22c55e 100%);
-    --max:1140px; --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
-  }
-  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-  html{scroll-behavior:smooth;scroll-padding-top:72px}
-  body{font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
-    color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;
-    background:radial-gradient(820px 560px at 10% 0%,rgba(34,197,94,.16),transparent 56%),
-      radial-gradient(760px 620px at 96% 4%,rgba(13,184,166,.12),transparent 58%),#f3f8f4;
-    background-attachment:fixed}
-  a{color:inherit;text-decoration:none}
-  button{font:inherit;cursor:pointer;border:none;background:none}
-  ::selection{background:rgba(34,197,94,.24)}
-  .orb{position:fixed;border-radius:50%;filter:blur(110px);z-index:0;pointer-events:none}
-  .orb1{width:320px;height:320px;background:rgba(34,197,94,.13);top:-110px;left:-60px}
-
-  /* topbar */
-  .topbar{position:fixed;top:0;left:0;right:0;z-index:200;display:flex;align-items:center;
-    justify-content:space-between;min-height:52px;padding:0 24px;
-    background:rgba(244,248,245,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-    border-bottom:1px solid var(--line)}
-  .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:-.01em}
-  .brand .mark{width:26px;height:26px;border-radius:6px;display:inline-flex;align-items:center;
-    justify-content:center;background:var(--grad);color:#fff;font-size:14px;font-weight:800;
-    font-family:var(--mono);box-shadow:0 4px 14px -4px rgba(22,163,74,.6)}
-  .nav-links{display:flex;align-items:center;gap:24px;font-size:13px;color:var(--text3)}
-  .nav-links a{transition:color .2s}
-  .nav-links a:hover,.nav-links a.active{color:var(--text)}
-  .gh-btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;
-    padding:6px 12px;background:var(--text);color:var(--bg);border-radius:3px;transition:opacity .2s}
-  .gh-btn:hover{opacity:.85}
-  .menu-toggle{display:none;width:36px;height:36px;align-items:center;justify-content:center;
-    border:1px solid var(--line2);border-radius:3px;font-size:16px;color:var(--text)}
-
-  /* layout */
-  .wrap{position:relative;z-index:2;max-width:var(--max);margin:0 auto;padding:0 24px}
-  .doc-grid{display:grid;grid-template-columns:212px minmax(0,1fr);gap:52px;padding:96px 0 64px}
-  .toc{position:sticky;top:76px;align-self:start;display:flex;flex-direction:column;gap:1px;
-    max-height:calc(100vh - 96px);overflow:auto}
-  .toc .toc-h{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
-    color:var(--text3);padding:6px 10px 8px}
-  .toc a{font-size:13px;color:var(--text3);padding:6px 10px;border-radius:4px;border-left:2px solid transparent;transition:all .15s}
-  .toc a:hover{color:var(--text);background:rgba(34,197,94,.07)}
-  .toc a.sub{padding-left:22px;font-size:12px}
-  .toc a.active{color:var(--green);border-left-color:var(--green);background:rgba(34,197,94,.08);font-weight:600}
-
-  /* article */
-  .doc{min-width:0}
-  .eyebrow{font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--text3);margin-bottom:10px}
-  .doc h1{font-size:clamp(30px,4vw,42px);font-weight:800;letter-spacing:-.035em;line-height:1.1;margin-bottom:14px}
-  .doc-intro{font-size:15.5px;color:var(--text2);line-height:1.75;max-width:660px;margin-bottom:8px}
-  .doc h2{font-size:23px;font-weight:700;letter-spacing:-.02em;margin:46px 0 14px;padding-top:22px;border-top:1px solid var(--line)}
-  .doc h3{font-size:16px;font-weight:600;margin:26px 0 10px;color:var(--text)}
-  .doc p{font-size:14px;color:var(--text2);line-height:1.75;margin:10px 0;max-width:680px}
-  .doc ul{margin:12px 0;padding-left:20px;max-width:680px}
-  .doc li{font-size:14px;color:var(--text2);line-height:1.7;margin:6px 0}
-  .doc code{font-family:var(--mono);font-size:12.5px;background:rgba(34,197,94,.10);color:#0a7a3e;
-    padding:1px 6px;border-radius:4px;border:1px solid rgba(34,197,94,.16)}
-  .doc pre{background:#0c1410;border:1px solid rgba(34,197,94,.18);border-radius:8px;
-    padding:16px 18px;margin:14px 0;overflow-x:auto;
-    font-family:var(--mono);font-size:13px;line-height:1.8;color:#cfe6d8;
-    box-shadow:0 18px 44px -28px rgba(12,40,26,.5)}
-  .doc pre code{background:none;border:none;color:inherit;padding:0;font-size:inherit}
-
-  .callout{display:flex;flex-direction:column;gap:4px;border:1px solid var(--line2);
-    border-left:3px solid var(--green);border-radius:6px;padding:16px 18px;margin:16px 0;
-    background:linear-gradient(120deg,rgba(34,197,94,.08),rgba(13,184,166,.04));max-width:680px}
-  .callout strong{font-size:13px;font-weight:700;color:var(--text)}
-  .callout p{margin:0;font-size:13.5px}
-
-  table{border-collapse:collapse;width:100%;max-width:760px;margin:16px 0;font-size:13.5px;
-    border:1px solid var(--line);border-radius:8px;overflow:hidden}
-  thead th{background:rgba(34,197,94,.08);text-align:left;font-weight:600;color:var(--text);
-    padding:10px 14px;font-size:12.5px;border-bottom:1px solid var(--line)}
-  tbody td{padding:10px 14px;color:var(--text2);border-bottom:1px solid var(--line);vertical-align:top}
-  tbody tr:last-child td{border-bottom:none}
-  tbody td code{white-space:nowrap}
-
-  /* footer */
-  footer{position:relative;z-index:2;border-top:1px solid var(--line);margin-top:20px}
-  .foot{max-width:var(--max);margin:0 auto;padding:28px 24px 36px;display:flex;
-    justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
-  .foot-brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px}
-  .foot-brand .mark{width:22px;height:22px;border-radius:5px;display:inline-flex;align-items:center;
-    justify-content:center;background:var(--grad);color:#fff;font-size:12px;font-weight:800;font-family:var(--mono)}
-  .foot-links{display:flex;gap:20px;font-size:13px;color:var(--text3)}
-  .foot-links a:hover{color:var(--green)}
-  .foot-note{font-size:12px;color:var(--text3)}
-
-  @media(max-width:860px){
-    .doc-grid{grid-template-columns:1fr;gap:0;padding-top:78px}
-    .toc{position:static;flex-direction:row;flex-wrap:wrap;gap:6px;max-height:none;margin-bottom:28px;
-      padding-bottom:18px;border-bottom:1px solid var(--line)}
-    .toc .toc-h{display:none}
-    .toc a{border-left:none;border:1px solid var(--line2);border-radius:20px;padding:5px 12px}
-    .toc a.sub{padding-left:12px}
-    .toc a.active{border-color:var(--green)}
-  }
-  @media(max-width:640px){
-    .wrap,.foot{padding-left:16px;padding-right:16px}
-    .topbar{padding:0 16px}
-    .nav-links,.gh-btn span{display:none}
-    .menu-toggle{display:flex;margin-left:auto}
-    .nav-links.open{display:flex;position:fixed;top:52px;left:0;right:0;flex-direction:column;gap:0;
-      background:var(--bg);padding:8px 16px 12px;border-bottom:1px solid var(--line);z-index:150}
-    .nav-links.open a{padding:11px 0;font-size:14px;border-bottom:1px solid var(--line)}
-  }
-</style>
-<style>
-/* ── Ivyea 全系列统一视觉（2026-11-28）：正文和交互不动，颜色换成常春藤绿，背景换成 Kit 等高线 ── */
-:root{--bg:#f7f8f3;--bg2:#eff2e8;--line:rgba(22,27,18,.10);--line2:rgba(22,27,18,.18);--line3:rgba(22,27,18,.26);
-  --text:#161b12;--text2:#454d3d;--text3:#7a8270;--green:#3d5a2a;--grad:linear-gradient(118deg,#263b19 0%,#3d5a2a 45%,#6f8f55 100%)}
-body{background:var(--ik-paper)!important;font-family:var(--ik-sans)!important;position:relative;isolation:isolate}
-#grid-canvas,#glow,.orb{display:none!important}
-.ik-hero-bg{position:absolute;top:0;left:0;right:0;height:min(100vh,980px);z-index:-1;pointer-events:none}
-.ik-hero-bg canvas{width:100%;height:100%}
-.ik-hero-bg::after{content:"";position:absolute;left:0;right:0;bottom:0;height:220px;background:linear-gradient(transparent,var(--ik-paper))}
-footer.ik-foot{position:relative;z-index:2;max-width:none;margin:72px 0 0;padding:clamp(72px,9vw,120px) 0 36px;border-top:1px solid var(--ik-line);display:block}
-h1,h2{font-weight:500}
-.term,.doc pre{background:rgba(252,253,250,.92)!important;border:1px solid var(--ik-line)!important;box-shadow:0 40px 80px -50px rgba(38,59,25,.45)!important;border-radius:var(--ik-r)!important}
-.term-bar{border-bottom-color:var(--ik-line)!important}
-.term-os-sep{background:var(--ik-line-2)!important}
-.term-bar .d{background:#dbe2d0!important}
-.term-bar .t,.term-os{color:var(--ik-ink-3)!important}
-.term-os:hover{color:var(--ik-ink)!important}
-.term-os.active{color:var(--ik-ivy)!important;background:var(--ik-mist)!important;border-color:transparent!important}
-.term-copy{color:var(--ik-ink-2)!important;background:var(--ik-white)!important;border-color:var(--ik-line)!important}
-.term-copy:hover{color:var(--ik-ivy)!important;border-color:var(--ik-sage)!important}
-.term-body,.doc pre{color:var(--ik-ink)!important}
-.tl .c{color:var(--ik-ink-3)!important}
-.tl .p,.tl .ok{color:var(--ik-ivy)!important}
-.tl .cmd{color:var(--ik-ink)!important}
-.tl .dim{color:var(--ik-ink-3)!important}
-.tl .warn{color:#8f5800!important}
-.term-steps{border-top-color:var(--ik-line)!important}
-.term-step{color:var(--ik-ink-3)!important}
-.doc code{background:var(--ik-mist)!important;color:var(--ik-ivy)!important}
-.doc pre code{background:none!important;color:inherit!important}
-.note{background:var(--ik-paper-2)!important;border-left-color:var(--ik-ivy)!important}
-thead th{background:var(--ik-paper-2)!important}
-h1.title{font-weight:500!important;letter-spacing:0!important}
-.doc code,.tl{overflow-wrap:anywhere}
-@media (max-width:640px){.doc pre{white-space:pre-wrap!important;overflow-wrap:anywhere}table{display:block;max-width:100%;overflow-x:auto}}
-</style>
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IvyeaAgent · 使用指南</title>
+<meta name="description" content="从 CSV 开始，认识运营工具、知识、MCP、人工复核和 HTTP 服务。">
+<meta property="og:type" content="website"><meta property="og:title" content="IvyeaAgent · 使用指南">
+<meta property="og:description" content="从 CSV 开始，认识运营工具、知识、MCP、人工复核和 HTTP 服务。"><meta property="og:url" content="https://agent.ivyea.com/docs.html">
+<meta property="og:image" content="https://agent.ivyea.com/assets/ivy/agent.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://agent.ivyea.com/docs.html"><link rel="icon" href="/assets/ivy/mark.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('ivyea-theme')||'light'}catch(e){}</script>
+<link rel="preload" href="/kit/fonts/inter.woff2" as="font" crossorigin>
+<link rel="stylesheet" href="/assets/ivy/ivy-18c6a245d8.css"><script src="/assets/ivy/ivy-f5f74e1645.js" defer></script>
 </head>
-<body>
-<div class="orb orb1"></div>
-
-<div class="ik-hero-bg" aria-hidden="true"><canvas class="ik-field" data-host="window" data-i="0.7" data-fx="0.72" data-fy="0.5"></canvas></div>
-<header class="ik-top">
-  <div class="ik-bar">
-    <a class="ik-brand" href="index.html"><img src="https://ivyea.com/brand/agent.png" alt="" width="28" height="28" style="border-radius:7px">Ivyea Agent</a>
-    <nav class="ik-nav" id="navLinks">
-      <a href="index.html#features"><span class="n">01</span>能力</a>
-      <a href="install.html"><span class="n">02</span>安装</a>
-      <a href="docs.html" aria-current="page"><span class="n">03</span>文档</a>
-      <a href="index.html#embed"><span class="n">04</span>嵌入 Ops</a>
-    </nav>
-    <div class="ik-act">
-      <a class="ik-gh" href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
-      <a class="ik-btn sm" href="install.html">安装 <span class="arr">→</span></a>
-      <button class="ik-menu" id="menuToggle" type="button" aria-label="菜单" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 5h12M2 11h12"/></svg></button>
-    </div>
-  </div>
-</header>
-
-<div class="wrap">
+<body class="agent" id="top"><a class="skip" href="#main"><span data-en="Skip to content">跳到正文</span></a>
+<header><div class="wrap bar"><a class="brand" href="/"><img alt="" width="34" height="34" src="/assets/ivy/mark.png">IvyeaAgent</a>
+<nav id="menu" aria-label="导航 / Navigation"><a class="" href="/#why"><span data-en="Pipeline">工作流</span></a><a class="" href="/#features"><span data-en="Tools">工具</span></a><a class="" href="/docs.html"><span data-en="Docs">文档</span></a><a class="" href="/install.html"><span data-en="Setup">安装指南</span></a><a class="narrow" href="https://github.com/Hector-xue/ivyea-agent">GitHub ↗</a></nav>
+<div class="tools"><button class="lang" aria-label="切换语言 / Language">EN</button><button aria-label="切换主题 / Theme" class="theme"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg></button><a class="git" href="https://github.com/Hector-xue/ivyea-agent">GitHub ↗</a><a class="navcta" href="/#install"><span data-en="Install">安装</span></a><button class="toggle" aria-label="菜单 / Menu" aria-expanded="false" aria-controls="menu"><i></i><i></i></button></div></div></header>
+<main id="main"><div class="wrap">
   <div class="doc-grid">
     <aside class="toc" id="toc">
-      <div class="toc-h">文档目录</div>
-      <a href="#overview">产品概览</a>
-      <a href="#quickstart">快速开始</a>
-      <a href="#operations">运营命令</a>
-      <a href="#lingxing" class="sub">领星 OpenAPI</a>
-      <a href="#knowledge" class="sub">知识库与 Skills</a>
-      <a href="#execution">审批执行</a>
-      <a href="#mcp">MCP 接入</a>
-      <a href="#vision">图片视觉</a>
-      <a href="#automation">自动化</a>
-      <a href="#security">安全策略</a>
-      <a href="#deploy">门户部署</a>
+      <div class="toc-h" data-en="On this page">文档目录</div>
+      <a href="#overview" data-en="Overview">产品概览</a>
+      <a href="#quickstart" data-en="Read your first report">先读一份报表</a>
+      <a href="#operations" data-en="Operations">运营工具</a>
+      <a href="#lingxing" class="sub" data-en="Lingxing OpenAPI">领星 OpenAPI</a>
+      <a href="#knowledge" class="sub" data-en="Knowledge and Skills">知识库与 Skills</a>
+      <a href="#execution" data-en="Review and execution">复核与执行</a>
+      <a href="#mcp" data-en="MCP connections">MCP 接入</a>
+      <a href="#vision" data-en="Product images">商品图片</a>
+      <a href="#automation" data-en="Automation">脚本与自动化</a>
+      <a href="#security" data-en="Permissions">权限与配置</a>
+      <a href="#deploy" data-en="Local service and hosting">本地服务与部署</a>
     </aside>
-
     <article class="doc">
-      <p class="eyebrow">Documentation · v1.2.3</p>
-      <h1>文档中心</h1>
-      <p class="doc-intro">这份文档按实际使用路径组织：先安装和配置，再跑 CSV 或领星广告巡检，随后接入知识库、MCP、审批写入、图片视觉和自动化任务。</p>
+      <p class="eyebrow">Documentation · v1.17.1</p>
+      <h1  data-en="Using IvyeaAgent">IvyeaAgent 使用指南</h1>
+      <p class="doc-intro" data-en="Start with a CSV, identify search terms worth reviewing and decide when to connect a model, your store or other tools.">从一份 CSV 开始，找到值得复查的搜索词，再决定何时接入模型、店铺与其他工具。</p>
+      <h2 id="overview" data-en="Overview">产品概览</h2>
 
-      <h2 id="overview">产品概览</h2>
-      <div class="callout">
-        <strong>核心原则</strong>
-        <p>规则引擎先给确定性结论，LLM 负责解释、复核和流程编排；真实写入必须经过人工审批、护栏校验和审计记录。</p>
-      </div>
-      <table>
-        <thead><tr><th>模块</th><th>解决的问题</th><th>常用命令</th></tr></thead>
-        <tbody>
-          <tr><td>广告巡检</td><td>识别浪费词、放量词、降 bid 候选和 Listing 反馈。</td><td><code>ivyea patrol</code></td></tr>
-          <tr><td>领星链路</td><td>按店铺拉取真实广告数据，带缓存、operate 总闸和审批写入。</td><td><code>ivyea lingxing</code></td></tr>
-          <tr><td>对话 Agent</td><td>自然语言触发巡检、工具调用和任务计划。</td><td><code>ivyea chat</code></td></tr>
-          <tr><td>知识库</td><td>沉淀官方知识、社区经验和团队打法。</td><td><code>ivyea knowledge</code></td></tr>
-          <tr><td>写入执行</td><td>审批式落地否词、出价和预算动作。</td><td><code>ivyea apply</code></td></tr>
-          <tr><td>视觉诊断</td><td>检查 Listing 图片质量、文字和合规风险。</td><td><code>ivyea image</code></td></tr>
-        </tbody>
-      </table>
+      <p  data-en="Run IvyeaAgent in your terminal or use it as a local service for &lt;a href=&quot;https://ivyea.com/ops/&quot;&gt;IvyeaOps&lt;/a&gt;. This guide covers &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1&quot;&gt;v1.17.1&lt;/a&gt;.">IvyeaAgent 既能在终端里独立工作，也能为 <a href="https://ivyea.com/ops/">IvyeaOps</a> 提供本地服务。以下示例对应 <a href="https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1">v1.17.1</a> 正式版。</p>
 
-      <h2 id="quickstart">快速开始</h2>
-      <pre><code>ivyea onboard
-ivyea patrol 搜索词报告.xlsx --asin B0XXXXXXXX --site US --target-acos 0.3
-ivyea chat</code></pre>
-      <p>未配置模型 key 时，广告巡检会自动降级为规则引擎输出，不会中断。</p>
+      <table><thead><tr><th scope="col" data-en="Goal">你想做什么</th><th scope="col" data-en="Start with">从这里开始</th></tr></thead>
+<tbody><tr><td  data-en="Check search term performance">按搜索词查花费和转化</td><td><code>ivyea diagnose report.csv</code></td></tr>
+<tr><td  data-en="Review a file without a model">按规则巡检，跳过模型复核</td><td><code>ivyea patrol report.csv --no-llm</code></td></tr>
+<tr><td  data-en="Discuss the findings">与智能体讨论发现</td><td><code>ivyea chat</code></td></tr>
+<tr><td  data-en="Explore installed skills">了解有哪些技能</td><td><code>ivyea skill list</code></td></tr>
+<tr><td  data-en="Inspect tool connections">查看已接入的工具</td><td><code>ivyea mcp list</code></td></tr>
+<tr><td  data-en="Find past decisions">查找过去的决策</td><td><code>ivyea memory search &quot;budget&quot;</code></td></tr></tbody></table>
 
-      <h2 id="operations">运营命令</h2>
-      <h3>广告搜索词巡检</h3>
-      <pre><code>ivyea patrol 搜索词报告.xlsx --asin B0XXXXXXXX --site US --target-acos 0.3
-ivyea patrol 搜索词报告.csv --no-llm</code></pre>
-      <p>CSV/XLSX 模式适合没有 API 凭据的新用户，也适合把 Amazon Ads 后台导出的搜索词报告拿来离线分析。</p>
+      <h2 id="quickstart" data-en="Read your first report">先读一份报表</h2>
 
-      <h3 id="lingxing">领星 OpenAPI 店铺巡检</h3>
-      <pre><code>ivyea lingxing setup
+      <p  data-en="After &lt;a href=&quot;install.html&quot;&gt;installation&lt;/a&gt;, save a search term report as &lt;code&gt;report.csv&lt;/code&gt; and open a terminal in its folder. You can also download and rename the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/ivyea_agent/rule_engine_scripts/sample-search-term-report.csv&quot;&gt;sample CSV&lt;/a&gt;.">完成<a href="install.html">安装</a>后，将广告搜索词报告保存成 <code>report.csv</code>，在文件所在目录打开终端。也可以使用 <a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/ivyea_agent/rule_engine_scripts/sample-search-term-report.csv">仓库样例</a>，下载后重命名。</p>
+
+      <pre tabindex="0"><code>ivyea diagnose report.csv --target-acos 0.30
+ivyea patrol report.csv --site US --no-llm --output-dir ./review</code></pre>
+
+      <p  data-en="The first command uses a 30% target ACoS. The second writes a Markdown report and details for the US marketplace to &lt;code&gt;review/&lt;/code&gt;. Neither command changes any ads.">第一条命令用 30% 作为诊断目标。第二条命令以美国站为例，生成 Markdown 报告与明细，保存到 <code>review/</code>。两条命令都不会修改广告。</p>
+
+      <div class="note" data-en="Check the store, dates, currency and attribution window before interpreting results. Orders can arrive late. Review product fit, availability and history before excluding a term.">分析前请核对店铺、时间范围、币种与归因口径。零订单可能与转化回传延迟有关。先查商品、库存与历史表现，再决定是否否词。</div>
+
+      <h2 id="operations" data-en="Operations">运营工具</h2>
+
+      <p  data-en="You can also use an XLSX report. To request an AI review, configure a model with &lt;code&gt;ivyea onboard&lt;/code&gt; and remove &lt;code&gt;--no-llm&lt;/code&gt; after confirming you can share the data.">搜索词巡检也可读取 XLSX。若希望 AI 复核本地报表，先用 <code>ivyea onboard</code> 配置模型，确认可以发送相应资料后再省略 <code>--no-llm</code>。</p>
+
+      <pre tabindex="0"><code>ivyea patrol report.xlsx --site US --no-llm
+ivyea listing audit --title &quot;Travel Packing Cubes&quot; --search-terms &quot;mesh bags,packing cubes&quot;
+ivyea review audit --reviews &quot;Zipper stuck&quot; --rating 3.7 --review-count 4
+ivyea offer audit --margin-rate 0.3 --target-acos 0.35 --inventory-days 9
+ivyea competitor audit --own-terms &quot;packing cubes&quot; --search-terms &quot;mesh bags,travel cubes&quot;</code></pre>
+
+      <p  data-en="Check listing coverage, reviews, stock and margins for possible explanations. All product information and figures in these examples are fictional.">查看 Listing 覆盖、评价、库存与毛利，找出需要进一步核实的解释。以上商品和数值均为虚构示例。</p>
+
+      <h3 id="lingxing" data-en="Lingxing OpenAPI">领星 OpenAPI</h3>
+
+      <p  data-en="Use an authorized Lingxing API account. Follow the local setup prompts and use &lt;code&gt;sellers&lt;/code&gt; to find the store. Replace &lt;code&gt;12345&lt;/code&gt; with its SID.">使用已获授权的领星接口账号，按提示在本机配置。通过 <code>sellers</code> 查可用店铺，将示例中的 <code>12345</code> 换成正确的 SID。</p>
+
+      <pre tabindex="0"><code>ivyea lingxing setup
 ivyea lingxing probe
 ivyea lingxing sellers
-ivyea patrol --from-lingxing --sid 1863 --days 30
-ivyea shadow off
-ivyea lingxing operate on
-ivyea patrol --from-lingxing --sid 1863 --days 30 --execute</code></pre>
-      <p>领星链路是当前推荐的真实广告数据入口。只读巡检会使用本地缓存和逐日进度；真实写入必须关闭影子模式、打开 operate 总闸，并逐条人工审批。</p>
+ivyea patrol --from-lingxing --sid 12345 --days 30</code></pre>
 
-      <h3>Listing / Review / Offer / 竞品</h3>
-      <pre><code>ivyea listing audit --title "Karaoke Machine" --search-terms "karaoke machine kids,studio mic"
-ivyea review audit --reviews "质量差，不能用，少件" --rating 3.7 --review-count 4
-ivyea offer audit --margin-rate 0.3 --target-acos 0.35 --inventory-days 9
-ivyea competitor audit --own-terms "karaoke machine" --search-terms "acme karaoke,B0ABCDEFGH"</code></pre>
+      <p  data-en="Store reviews fetch daily reports and reuse cached results. API calls may consume quota. Use &lt;code&gt;ivyea shadow on&lt;/code&gt; to log recommendations, then &lt;code&gt;ivyea shadow report --sid 12345&lt;/code&gt; to review later outcomes. Backtests estimate potential impact.">店铺巡检按日读取并复用缓存，接口查询可能消耗额度。用 <code>ivyea shadow on</code> 记录建议，随后可用 <code>ivyea shadow report --sid 12345</code> 查看后续表现。回测只能估计潜在影响。</p>
 
-      <h3 id="knowledge">知识库与 Skills</h3>
-      <pre><code>ivyea skill list
-ivyea skill search 否词
+      <h3 id="knowledge" data-en="Knowledge and Skills">知识库与 Skills</h3>
+
+      <p  data-en="Knowledge cards record evidence. Skills describe repeatable steps. Search existing material first, then check sources, freshness and conflicts.">知识卡记录依据，Skill 记录可重复使用的方法。先搜索现有内容，再检查来源、过期情况与冲突。</p>
+
+      <pre tabindex="0"><code>ivyea skill list
+ivyea skill search &quot;search term&quot;
 ivyea skill show amazon.search_term_optimizer
 ivyea knowledge audit
-ivyea knowledge import ./note.md --id user.playbook --tags "listing,预算"
-ivyea knowledge index
-ivyea knowledge conflicts</code></pre>
-      <p>用户知识库存放在 <code>~/.ivyea/knowledge/</code>。导入时记录来源类型、可信度、更新时间、URL、license 和正文 hash。</p>
+ivyea knowledge freshness
+ivyea knowledge conflicts
+ivyea retrieval search &quot;budget&quot;</code></pre>
 
-      <h2 id="execution">审批执行</h2>
-      <pre><code>ivyea apply 巡检输出目录
-ivyea apply 巡检输出目录 --protected "品牌词,核心词"
-ivyea apply 巡检输出目录 --execute --from-mcp writer
-ivyea audit list
-ivyea audit rollback &lt;审计ID&gt;</code></pre>
-      <p>默认 dry-run。领星写入需要 <code>ivyea lingxing operate on</code>；通用 MCP 写入需要配置 <code>writeActions</code>。两种路径都会走审批和审计。</p>
+      <p  data-en="Save your notes as &lt;code&gt;note.md&lt;/code&gt;. Inspect the proposed changes before applying them. Cards live in &lt;code&gt;~/.ivyea/knowledge/&lt;/code&gt; and skills in &lt;code&gt;~/.ivyea/skills/&lt;/code&gt;.">导入自己的方法时，在本地准备 <code>note.md</code>。先看变更，再确认写入。知识卡位于 <code>~/.ivyea/knowledge/</code>，技能位于 <code>~/.ivyea/skills/</code>。</p>
 
-      <h2 id="mcp">MCP 接入</h2>
-      <pre><code>ivyea mcp add
-ivyea mcp tools &lt;名称&gt;
-ivyea mcp call &lt;名称&gt; &lt;工具&gt; --args '{"asin":"B0..."}'
-ivyea mcp suggest &lt;名称&gt; &lt;工具&gt; --args '{"asin":"{asin}","site":"{site}","days":"{days}"}'
-ivyea mcp validate &lt;名称&gt;</code></pre>
-      <p>MCP 是通用数据源和写入映射，<strong>不等于领星广告源</strong>。领星广告数据请优先走 <code>ivyea lingxing</code>；MCP 适合 Sorftime、SIF、自建服务或其它内部数据接口。</p>
+      <pre tabindex="0"><code>ivyea knowledge plan ./note.md --id user.playbook
+ivyea knowledge apply ./note.md --id user.playbook --confirm
+ivyea knowledge index</code></pre>
 
-      <h2 id="vision">图片视觉</h2>
-      <pre><code>ivyea image audit ./listing-images --prompt
+      <h2 id="execution" data-en="Review and execution">复核与执行</h2>
+
+      <p  data-en="Check the affected objects, amounts, protected terms and budget limits. These commands preview suggestions in the earlier report folder and list audit records.">先预览工单涉及的对象与金额，确认保护词和预算范围。以下命令使用前面生成的目录，仅预览建议并列出审计记录。</p>
+
+      <pre tabindex="0"><code>ivyea apply ./review --protected &quot;brand,core&quot;
+ivyea lingxing operate status
+ivyea audit list</code></pre>
+
+      <p  data-en="Lingxing reviews are read-only by default. For live changes, verify the store and each proposal, turn off shadow mode with &lt;code&gt;ivyea shadow off&lt;/code&gt;, enable &lt;code&gt;ivyea lingxing operate on&lt;/code&gt; and explicitly add &lt;code&gt;--execute&lt;/code&gt; to the Lingxing review command. Turn writes off again with &lt;code&gt;ivyea lingxing operate off&lt;/code&gt;.">领星巡检默认只读。真实写入前需核对店铺和每一项建议，关闭影子模式（<code>ivyea shadow off</code>），开启 <code>ivyea lingxing operate on</code>，并对相应的领星巡检命令显式添加 <code>--execute</code>。完成后用 <code>ivyea lingxing operate off</code> 关闭写入。</p>
+
+      <p  data-en="MCP writes require appropriate &lt;code&gt;writeActions&lt;/code&gt; mappings and permissions. For reversible records, replace ID in &lt;code&gt;ivyea audit rollback ID&lt;/code&gt; with the reviewed audit entry. Rollback is itself a live change.">通用 MCP 的写入需要相应的 <code>writeActions</code> 映射和执行权限。仅对支持撤销的记录使用 <code>ivyea audit rollback ID</code>，将 ID 换成已复核的记录编号。回滚也会更改平台状态。</p>
+
+      <h2 id="mcp" data-en="MCP connections">MCP 接入</h2>
+
+      <p  data-en="As a client, connect to a trusted server and inspect its tools. Replace &lt;code&gt;catalog&lt;/code&gt; and &lt;code&gt;lookup&lt;/code&gt; with the names from your server.">作为客户端时，先配置受信任的服务并检查工具定义。以下 <code>catalog</code> 和 <code>lookup</code> 是示例名称，请按实际服务替换。</p>
+
+      <pre tabindex="0"><code>ivyea mcp add
+ivyea mcp doctor
+ivyea mcp tools catalog
+ivyea mcp validate catalog
+ivyea mcp call catalog lookup --args '{&quot;asin&quot;:&quot;B0DEMO0001&quot;}'</code></pre>
+
+      <p  data-en="Use &lt;code&gt;ivyea mcp suggest&lt;/code&gt; to help map data sources. To expose read-only tools, knowledge cards and Skill prompts over stdio, set another MCP client’s command to &lt;code&gt;ivyea&lt;/code&gt; and arguments to &lt;code&gt;[&amp;quot;mcp&amp;quot;, &amp;quot;serve&amp;quot;]&lt;/code&gt;.">通过 <code>ivyea mcp suggest</code> 辅助配置取数映射。反向接入时，在其他 MCP 客户端中设命令为 <code>ivyea</code>、参数为 <code>[&quot;mcp&quot;, &quot;serve&quot;]</code>，即可通过 stdio 使用只读工具、知识卡和 Skill 提示。</p>
+
+      <h2 id="vision" data-en="Product images">商品图片</h2>
+
+      <p  data-en="Place approved images in &lt;code&gt;listing-images/&lt;/code&gt;. Local checks inspect image properties and text. OCR coverage depends on the engine and installed languages.">把获准使用的图片放在 <code>listing-images/</code>。本地分析可检查图像特征与文字。图像识别能力取决于 OCR 引擎和语言支持。</p>
+
+      <pre tabindex="0"><code>ivyea image local ./listing-images
+ivyea image audit ./listing-images --prompt
 ivyea image ocr ./listing-images --lang eng+chi_sim
-ivyea image vision ./listing-images --provider openai --payload --output reports/openai-vision.json
-OPENAI_API_KEY=... ivyea image vision ./listing-images --provider openai --call</code></pre>
-      <p><code>image vision</code> 默认只生成请求包；传 <code>--call</code> 才会真实调用多模态 API。</p>
+ivyea image vision ./listing-images --provider openai --payload --output preview.json</code></pre>
 
-      <h2 id="automation">自动化</h2>
-      <pre><code>ivyea weekly review --output reports/weekly.md
+      <p  data-en="&lt;code&gt;image vision&lt;/code&gt; prepares a preview by default. Adding &lt;code&gt;--call&lt;/code&gt; sends images to the selected model and may incur charges."><code>image vision</code> 默认仅生成请求预览。添加 <code>--call</code> 才会把图片发送给所选模型，可能产生费用。</p>
+
+      <h2 id="automation" data-en="Automation">脚本与自动化</h2>
+
+      <pre tabindex="0"><code>ivyea weekly review --output weekly.md
 ivyea alert check
-ivyea alert check --notify --channel feishu
-ivyea schedule set daily-alert alert --every-hours 24 --notify --channel webhook
-ivyea schedule run-due
-ivyea eval</code></pre>
-      <p><code>schedule</code> 不是常驻服务，适合由 cron、systemd timer、Windows Task Scheduler 或 IvyeaOps 定时调用。</p>
+ivyea schedule set daily-alert alert --every-hours 24
+ivyea schedule list</code></pre>
 
-      <h2 id="security">安全策略</h2>
-      <ul>
-        <li>API key、token、secret 在工具输出、trace 和通知中自动脱敏。</li>
-        <li>写文件、执行命令和真实广告写入都有审批或策略限制。</li>
-        <li><code>~/.ivyea/policy.json</code> 可限制读写目录和命令 allow/deny。</li>
-        <li>真实写入有审计记录和回滚入口。</li>
-      </ul>
-      <pre><code>ivyea policy init
-ivyea policy show
-ivyea policy check-command "git reset --hard"</code></pre>
+      <p  data-en="Run &lt;code&gt;ivyea schedule run-due&lt;/code&gt; periodically with cron, a systemd timer or Windows Task Scheduler. Verify recipients and configure the channel before enabling &lt;code&gt;--notify --channel feishu&lt;/code&gt; or &lt;code&gt;--notify --channel webhook&lt;/code&gt;.">用 cron、systemd timer 或 Windows 任务计划程序定时调用 <code>ivyea schedule run-due</code>。发送飞书或 Webhook 通知前需配置通道并核对接收方，确认后再使用 <code>--notify --channel feishu</code> 或 <code>--notify --channel webhook</code>。</p>
 
-      <h2 id="deploy">门户部署</h2>
-      <p>本网站源码在 <code>site/</code>。正式部署和 <code>ivyea.com</code> 一样，静态文件放到 <code>/var/www/agent.ivyea.com/</code>，Nginx 读取该目录。</p>
-      <pre><code>mkdir -p /var/www/agent.ivyea.com
-cp -a site/. /var/www/agent.ivyea.com/
-cp deploy/nginx/agent.ivyea.com.conf /etc/nginx/conf.d/agent.ivyea.com.conf
-nginx -t &amp;&amp; nginx -s reload
-certbot --nginx -d agent.ivyea.com</code></pre>
+      <p  data-en="With a model configured, use &lt;code&gt;ivyea chat -p &amp;quot;Summarize the report&amp;quot; --output-format stream-json&lt;/code&gt; to receive events line by line. Supported models accept &lt;code&gt;--effort high&lt;/code&gt; for one turn. Use &lt;code&gt;ivyea eval&lt;/code&gt; for the built-in evaluations.">配置模型后，用 <code>ivyea chat -p &quot;Summarize the report&quot; --output-format stream-json</code> 逐行读取事件。支持的模型可用 <code>--effort high</code> 调整本次推理强度。用 <code>ivyea eval</code> 查看内置评估结果。</p>
+
+      <h2 id="security" data-en="Permissions">权限与配置</h2>
+
+      <p  data-en="Configuration and credentials default to &lt;code&gt;~/.ivyea/&lt;/code&gt;. Limit file access and commands in &lt;code&gt;policy.json&lt;/code&gt;. Older stdio configurations may inherit environment variables. Review and restrict them as needed.">配置和凭据默认在 <code>~/.ivyea/</code>。通过 <code>policy.json</code> 限制文件访问和允许执行的命令。旧版 stdio 配置可能继承环境变量，先检查再按需收紧。</p>
+
+      <pre tabindex="0"><code>ivyea policy show
+ivyea policy check-command &quot;git status&quot;
+ivyea mcp doctor</code></pre>
+
+      <p  data-en="Initialize a policy with &lt;code&gt;ivyea policy init&lt;/code&gt;. After checking the configuration, use &lt;code&gt;ivyea mcp env catalog --secure&lt;/code&gt; to restrict environment variables for the example server. Remove sensitive data before sharing logs, reports or screenshots.">首次可用 <code>ivyea policy init</code> 建立策略。检查配置后，可用 <code>ivyea mcp env catalog --secure</code> 限制示例服务的环境变量。对外分享前先移除日志、报告和截图里的敏感信息。</p>
+
+      <h2 id="deploy" data-en="Local service and hosting">本地服务与部署</h2>
+
+      <p  data-en="The &lt;a href=&quot;https://ivyea.com/ops/&quot;&gt;IvyeaOps&lt;/a&gt; release bundles the Agent. For a separate integration, check that the port is free, start the local service and run the health check in another terminal.">使用 <a href="https://ivyea.com/ops/">IvyeaOps</a> 正式包时，通常无需再手动启动 Agent。独立集成请先检查端口，在本机启动服务，再从另一个终端访问健康检查。</p>
+
+      <pre tabindex="0"><code>ivyea serve --host 127.0.0.1 --port 8765</code></pre>
+
+      <pre tabindex="0"><code>curl http://127.0.0.1:8765/health</code></pre>
+
+      <p  data-en="The default listener is loopback only. Remote access requires explicit authorization, a token and a protected network. See &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/部署指南.md&quot;&gt;deployment&lt;/a&gt;, &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/DESK.md&quot;&gt;Windows nodes&lt;/a&gt; and the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/使用与操作文档.md&quot;&gt;API guide&lt;/a&gt;.">默认仅监听回环地址。远程接入需显式授权、令牌和受控网络。参考<a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/部署指南.md">部署指南</a>、<a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/DESK.md">Windows 节点</a>及<a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/使用与操作文档.md">接口文档</a>。</p>
+
+      <p  data-en="To host this documentation, serve the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/tree/main/site&quot;&gt;site/&lt;/a&gt; directory separately. Adapt the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/deploy/nginx/agent.ivyea.com.conf&quot;&gt;Nginx template&lt;/a&gt; to your domain and paths and configure HTTPS. Keep configuration and runtime data outside the public directory.">自建此文档站时，单独托管 <a href="https://github.com/Hector-xue/ivyea-agent/tree/main/site">site/</a> 静态目录。可以参照 <a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/deploy/nginx/agent.ivyea.com.conf">Nginx 模板</a>替换域名和路径，配置 HTTPS。请将配置文件与运行时数据保存在公开目录之外。</p>
     </article>
   </div>
 </div>
-
-<!--ik-foot:agent-->
-<footer class="ik-foot">
-  <div class="ik-wrap">
-    <div class="ik-foot-grid">
-      <div>
-        <a class="ik-brand" href="https://ivyea.com/?utm_source=agent&amp;utm_medium=footer"><img src="https://ivyea.com/logo.png?v=3" alt="" width="28" height="28" />Ivyea</a>
-        <p data-zh="把 AI 做成每天在用的产品。" data-en="AI-native products you open and use every day.">把 AI 做成每天在用的产品。</p>
-      </div>
-      <div>
-        <h4 data-zh="产品" data-en="Products">产品</h4>
-        <a href="https://ivyea.com/ops/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">IvyeaOps</a>
-        <a href="https://qianmian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="千面" data-en="Qianmian">千面</a>
-        <a href="https://agent.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" aria-current="page">Ivyea Agent</a>
-        <a href="https://translate.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Translate</a>
-        <a href="https://note.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Note</a>
-      </div>
-      <div>
-        <h4 data-zh="更多" data-en="More">更多</h4>
-        <a href="https://yujian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="余见" data-en="Yujian">余见</a>
-        <a href="https://wg.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="微光" data-en="Lumen">微光</a>
-        <a href="https://sayday.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="日日说" data-en="Sayday">日日说</a>
-        <a href="https://jobs.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Jobs</a>
-        <a href="https://amazon.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="运营沙盘" data-en="Seller Sandbox">运营沙盘</a>
-      </div>
-      <div>
-        <h4 data-zh="关于" data-en="About">关于</h4>
-        <a href="https://github.com/Hector-xue" target="_blank" rel="noopener">GitHub</a>
-        <a href="mailto:hi@ivyea.com">hi@ivyea.com</a>
-        <button type="button" class="copy" data-copy="xuexiaobao2024y" data-copy-silent><span data-zh="微信" data-en="WeChat">微信</span> xuexiaobao2024y</button>
-      </div>
-    </div>
-    <div class="ik-mark" aria-hidden="true">Ivyea</div>
-    <div class="ik-foot-bottom"><span>© 2026 Ivyea</span><span data-zh="用 AI 做，给每天用。" data-en="Built with AI, for daily use.">用 AI 做，给每天用。</span></div>
-  </div>
-</footer>
-<!--/ik-foot-->
-
-<script src="kit/ivyea-kit.js?v=20261129"></script>
 <script>
-document.getElementById("menuToggle").onclick=()=>document.getElementById("navLinks").classList.toggle("open");
-document.querySelectorAll("#navLinks a").forEach(a=>a.onclick=()=>document.getElementById("navLinks").classList.remove("open"));
 const links=[...document.querySelectorAll("#toc a")];
 const map=new Map(links.map(a=>[a.getAttribute("href").slice(1),a]));
 const io=new IntersectionObserver(es=>{
@@ -355,5 +177,10 @@ const io=new IntersectionObserver(es=>{
 },{rootMargin:"-72px 0px -70% 0px"});
 document.querySelectorAll(".doc [id]").forEach(s=>io.observe(s));
 </script>
-</body>
-</html>
+</main>
+<footer><div class="wrap"><div class="base"><div><a href="https://ivyea.com/" class="brand"><img width="32" height="32" alt="" src="/assets/ivy/mark.png">Ivyea</a><p><span data-en="AI tools for everyday work.">把 AI 做成每天在用的产品。</span></p></div>
+<div><b><span data-en="Products">产品</span></b><a class="" href="https://ivyea.com/">Ivyea</a><a class="" href="https://ivyea.com/ops/">IvyeaOps</a><a class="" href="https://note.ivyea.com/">Ivyea Note</a><a class="" href="https://translate.ivyea.com/">Ivyea Translate</a><a class="" href="https://ivyea.com/jobs/">Ivyea Jobs</a></div><div><b><span data-en="Explore">探索更多</span></b><a class="" href="https://qianmian.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Qianmian">千面</span></a><a class="" href="https://amazon.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Seller Sandbox">运营沙盘</span></a><a class="" href="https://yujian.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Yujian">余见</span></a><a class="" href="https://wg.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Lumen">微光</span></a><a class="" href="https://sayday.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Sayday">日日说</span></a><a class="" href="https://mendao.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Mendao">门道社区</span></a></div><div><b><span data-en="Connect">参与</span></b><a class="" href="https://github.com/Hector-xue">GitHub ↗</a><a class="" href="mailto:hi@ivyea.com">hi@ivyea.com</a><a class="" href="https://ivyea.com/#contact"><span data-en="Get in touch">联系与反馈</span></a><a class="" href="https://github.com/Hector-xue/ivyea-agent/issues"><span data-en="Issues">提交问题</span></a><a class="" href="https://github.com/Hector-xue/ivyea-agent/releases"><span data-en="Releases">版本记录</span></a></div></div>
+<div class="credit"><small>© 2026 Ivyea</small><a class="" href="#top"><span data-en="Back to top ↑">回到顶部 ↑</span></a></div></div></footer>
+<dialog aria-label="大图 / Full size"><button aria-label="关闭 / Close">×</button><img alt=""></dialog>
+<div role="status" class="notice"></div>
+</body></html>

@@ -1,535 +1,202 @@
-<!DOCTYPE html>
-<html lang="zh">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Ivyea Agent · 安装指南</title>
-<meta name="description" content="Ivyea Agent 一键安装：Windows / macOS / Linux 三平台，自动装 pipx、拉 Release wheel，装完 ivyea onboard 即可对话。含固定版本、pipx 手动、离线内网部署、验证维护与故障排查。" />
-<link rel="stylesheet" href="kit/ivyea-kit.css?v=20261129">
-<style>
-  :root{
-    --bg:#f4f8f5; --line:rgba(12,40,26,.09); --line2:rgba(12,40,26,.15); --line3:rgba(12,40,26,.24);
-    --text:#08130d; --text2:#3c4f45; --text3:#5f7368; --green:#12a150;
-    --grad:linear-gradient(118deg,#0ea5a4 0%,#16a34a 48%,#22c55e 100%);
-    --max:1140px; --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
-  }
-  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-  html{scroll-behavior:smooth;scroll-padding-top:72px}
-  body{font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
-    color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased;
-    background:radial-gradient(820px 560px at 10% 0%,rgba(34,197,94,.16),transparent 56%),
-      radial-gradient(760px 620px at 96% 4%,rgba(13,184,166,.12),transparent 58%),#f3f8f4;
-    background-attachment:fixed}
-  a{color:inherit;text-decoration:none}
-  button{font:inherit;cursor:pointer;border:none;background:none}
-  ::selection{background:rgba(34,197,94,.24)}
-  .orb{position:fixed;border-radius:50%;filter:blur(110px);z-index:0;pointer-events:none}
-  .orb1{width:320px;height:320px;background:rgba(34,197,94,.13);top:-110px;left:-60px}
-
-  .topbar{position:fixed;top:0;left:0;right:0;z-index:200;display:flex;align-items:center;
-    justify-content:space-between;min-height:52px;padding:0 24px;
-    background:rgba(244,248,245,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-    border-bottom:1px solid var(--line)}
-  .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:-.01em}
-  .brand .mark{width:26px;height:26px;border-radius:6px;display:inline-flex;align-items:center;
-    justify-content:center;background:var(--grad);color:#fff;font-size:14px;font-weight:800;
-    font-family:var(--mono);box-shadow:0 4px 14px -4px rgba(22,163,74,.6)}
-  .nav-links{display:flex;align-items:center;gap:24px;font-size:13px;color:var(--text3)}
-  .nav-links a{transition:color .2s}
-  .nav-links a:hover,.nav-links a.active{color:var(--text)}
-  .gh-btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;
-    padding:6px 12px;background:var(--text);color:var(--bg);border-radius:3px;transition:opacity .2s}
-  .gh-btn:hover{opacity:.85}
-  .menu-toggle{display:none;width:36px;height:36px;align-items:center;justify-content:center;
-    border:1px solid var(--line2);border-radius:3px;font-size:16px;color:var(--text)}
-
-  .wrap{position:relative;z-index:2;max-width:var(--max);margin:0 auto;padding:0 24px}
-  .doc-grid{display:grid;grid-template-columns:212px minmax(0,1fr);gap:52px;padding:96px 0 64px}
-  .toc{position:sticky;top:76px;align-self:start;display:flex;flex-direction:column;gap:1px;
-    max-height:calc(100vh - 96px);overflow:auto}
-  .toc .toc-h{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
-    color:var(--text3);padding:6px 10px 8px}
-  .toc a{font-size:13px;color:var(--text3);padding:6px 10px;border-radius:4px;border-left:2px solid transparent;transition:all .15s}
-  .toc a:hover{color:var(--text);background:rgba(34,197,94,.07)}
-  .toc a.active{color:var(--green);border-left-color:var(--green);background:rgba(34,197,94,.08);font-weight:600}
-
-  .doc{min-width:0}
-  .eyebrow{font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--text3);margin-bottom:10px}
-  .doc h1{font-size:clamp(30px,4vw,42px);font-weight:800;letter-spacing:-.035em;line-height:1.1;margin-bottom:14px}
-  .doc-intro{font-size:15.5px;color:var(--text2);line-height:1.75;max-width:680px;margin-bottom:8px}
-  .doc h2{font-size:23px;font-weight:700;letter-spacing:-.02em;margin:52px 0 8px;padding-top:24px;border-top:1px solid var(--line)}
-  .doc .lead{font-size:14px;color:var(--text2);line-height:1.75;margin:8px 0 4px;max-width:680px}
-  .doc p{font-size:14px;color:var(--text2);line-height:1.75;margin:10px 0;max-width:680px}
-  .doc ul{margin:10px 0 10px 2px;max-width:680px;list-style:none}
-  .doc li{font-size:14px;color:var(--text2);line-height:1.7;padding-left:20px;position:relative;margin:5px 0}
-  .doc li::before{content:"";position:absolute;left:4px;top:10px;width:6px;height:6px;border-radius:50%;
-    background:var(--green);opacity:.55}
-  .doc code{font-family:var(--mono);font-size:12.5px;background:rgba(34,197,94,.10);color:#0a7a3e;
-    padding:1px 6px;border-radius:4px;border:1px solid rgba(34,197,94,.16)}
-  .doc pre{background:#0c1410;border:1px solid rgba(34,197,94,.18);border-radius:8px;
-    padding:16px 18px;margin:14px 0;overflow-x:auto;
-    font-family:var(--mono);font-size:13px;line-height:1.8;color:#cfe6d8;
-    box-shadow:0 18px 44px -28px rgba(12,40,26,.5)}
-  .doc pre code{background:none;border:none;color:inherit;padding:0;font-size:inherit}
-  .note{border-left:3px solid var(--green);background:rgba(34,197,94,.06);border-radius:0 6px 6px 0;
-    padding:11px 16px;margin:16px 0;max-width:680px;font-size:13px;color:var(--text2);line-height:1.7}
-  .note b{color:var(--text)}
-
-  table{border-collapse:collapse;width:100%;max-width:760px;margin:16px 0;font-size:13.5px;
-    border:1px solid var(--line);border-radius:8px;overflow:hidden}
-  thead th{background:rgba(34,197,94,.08);text-align:left;font-weight:600;color:var(--text);
-    padding:10px 14px;font-size:12.5px;border-bottom:1px solid var(--line)}
-  tbody td{padding:10px 14px;color:var(--text2);border-bottom:1px solid var(--line);vertical-align:top}
-  tbody tr:last-child td{border-bottom:none}
-  tbody td code{white-space:nowrap}
-
-  /* ── Terminal figure (与首页一致的招牌图示) ── */
-  .term{position:relative;min-width:0;margin:16px 0;max-width:760px;background:#0c1410;border-radius:8px;overflow:hidden;
-    border:1px solid rgba(34,197,94,.18);
-    box-shadow:0 30px 64px -32px rgba(12,40,26,.42), 0 0 48px -22px rgba(34,197,94,.3)}
-  .term-bar{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06)}
-  .term-bar .d{width:11px;height:11px;border-radius:50%}
-  .term-bar .t{font-size:11px;color:rgba(255,255,255,.4);margin-left:8px;font-family:"Inter",sans-serif}
-  .term-os-sep{width:1px;height:14px;background:rgba(255,255,255,.14);margin:0 1px}
-  .term-os-tabs{display:inline-flex;gap:4px;margin-left:8px}
-  .term-os{font-size:11px;color:rgba(255,255,255,.4);padding:3px 9px;border-radius:4px;
-    border:1px solid transparent;transition:all .15s;font-family:"Inter",sans-serif}
-  .term-os:hover{color:rgba(255,255,255,.75)}
-  .term-os.active{color:#e8f5ec;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12)}
-  .term-copy{margin-left:auto;display:inline-flex;align-items:center;gap:5px;
-    padding:4px 10px;font-size:10px;color:rgba(255,255,255,.55);font-family:"Inter",sans-serif;
-    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:3px;transition:all .2s}
-  .term-copy:hover{background:rgba(255,255,255,.12);color:#fff}
-  .term-body{padding:18px 18px 16px;font-family:var(--mono);
-    font-size:12.5px;line-height:1.85;color:rgba(200,224,208,.78);overflow-x:auto}
-  .tl{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
-  .tl .c{color:rgba(120,200,150,.5)}
-  .tl .p{color:#4ade80;user-select:none}
-  .tl .cmd{color:#e8f5ec}
-  .tl .ok{color:#4ade80}
-  .tl .warn{color:#fbbf24}
-  .tl .dim{color:rgba(200,224,208,.4)}
-  .term-steps{display:flex;gap:16px;padding:12px 18px 16px;border-top:1px solid rgba(255,255,255,.06);flex-wrap:wrap}
-  .term-step{display:flex;align-items:center;gap:7px;font-size:11px;color:rgba(200,224,208,.5);
-    font-family:"Inter",sans-serif}
-  .term-step .n{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;
-    justify-content:center;font-size:10px;font-weight:700;background:var(--green);color:#fff}
-  .term-step .arw{color:rgba(200,224,208,.28)}
-
-  /* ── Flow band：脚本自动做的四步 ── */
-  .flow{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);
-    border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:18px 0;max-width:760px}
-  .flow .step{background:var(--bg);padding:18px 16px}
-  .flow .step .k{font-size:11px;font-weight:700;color:var(--green);letter-spacing:.04em;margin-bottom:8px}
-  .flow .step h4{font-size:13.5px;font-weight:600;margin-bottom:5px;letter-spacing:-.01em}
-  .flow .step p{font-size:12px;color:var(--text3);line-height:1.55;margin:0;max-width:none}
-
-  footer{position:relative;z-index:2;border-top:1px solid var(--line);margin-top:20px}
-  .foot{max-width:var(--max);margin:0 auto;padding:28px 24px 36px;display:flex;
-    justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
-  .foot-brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px}
-  .foot-brand .mark{width:22px;height:22px;border-radius:5px;display:inline-flex;align-items:center;
-    justify-content:center;background:var(--grad);color:#fff;font-size:12px;font-weight:800;font-family:var(--mono)}
-  .foot-links{display:flex;gap:20px;font-size:13px;color:var(--text3)}
-  .foot-links a:hover{color:var(--green)}
-  .foot-note{font-size:12px;color:var(--text3)}
-
-  @media(max-width:860px){
-    .doc-grid{grid-template-columns:1fr;gap:0;padding-top:78px}
-    .toc{position:static;flex-direction:row;flex-wrap:wrap;gap:6px;max-height:none;margin-bottom:28px;
-      padding-bottom:18px;border-bottom:1px solid var(--line)}
-    .toc .toc-h{display:none}
-    .toc a{border-left:none;border:1px solid var(--line2);border-radius:20px;padding:5px 12px}
-    .toc a.active{border-color:var(--green)}
-    .flow{grid-template-columns:1fr 1fr}
-  }
-  @media(max-width:640px){
-    .wrap,.foot{padding-left:16px;padding-right:16px}
-    .topbar{padding:0 16px}
-    .nav-links,.gh-btn span{display:none}
-    .menu-toggle{display:flex;margin-left:auto}
-    .nav-links.open{display:flex;position:fixed;top:52px;left:0;right:0;flex-direction:column;gap:0;
-      background:var(--bg);padding:8px 16px 12px;border-bottom:1px solid var(--line);z-index:150}
-    .nav-links.open a{padding:11px 0;font-size:14px;border-bottom:1px solid var(--line)}
-    .term-os{padding:3px 7px;font-size:10px}
-    .term-os-tabs{margin-left:4px;gap:3px}
-    .flow{grid-template-columns:1fr}
-  }
-</style>
-<style>
-/* ── Ivyea 全系列统一视觉（2026-11-28）：正文和交互不动，颜色换成常春藤绿，背景换成 Kit 等高线 ── */
-:root{--bg:#f7f8f3;--bg2:#eff2e8;--line:rgba(22,27,18,.10);--line2:rgba(22,27,18,.18);--line3:rgba(22,27,18,.26);
-  --text:#161b12;--text2:#454d3d;--text3:#7a8270;--green:#3d5a2a;--grad:linear-gradient(118deg,#263b19 0%,#3d5a2a 45%,#6f8f55 100%)}
-body{background:var(--ik-paper)!important;font-family:var(--ik-sans)!important;position:relative;isolation:isolate}
-#grid-canvas,#glow,.orb{display:none!important}
-.ik-hero-bg{position:absolute;top:0;left:0;right:0;height:min(100vh,980px);z-index:-1;pointer-events:none}
-.ik-hero-bg canvas{width:100%;height:100%}
-.ik-hero-bg::after{content:"";position:absolute;left:0;right:0;bottom:0;height:220px;background:linear-gradient(transparent,var(--ik-paper))}
-footer.ik-foot{position:relative;z-index:2;max-width:none;margin:72px 0 0;padding:clamp(72px,9vw,120px) 0 36px;border-top:1px solid var(--ik-line);display:block}
-h1,h2{font-weight:500}
-.term,.doc pre{background:rgba(252,253,250,.92)!important;border:1px solid var(--ik-line)!important;box-shadow:0 40px 80px -50px rgba(38,59,25,.45)!important;border-radius:var(--ik-r)!important}
-.term-bar{border-bottom-color:var(--ik-line)!important}
-.term-os-sep{background:var(--ik-line-2)!important}
-.term-bar .d{background:#dbe2d0!important}
-.term-bar .t,.term-os{color:var(--ik-ink-3)!important}
-.term-os:hover{color:var(--ik-ink)!important}
-.term-os.active{color:var(--ik-ivy)!important;background:var(--ik-mist)!important;border-color:transparent!important}
-.term-copy{color:var(--ik-ink-2)!important;background:var(--ik-white)!important;border-color:var(--ik-line)!important}
-.term-copy:hover{color:var(--ik-ivy)!important;border-color:var(--ik-sage)!important}
-.term-body,.doc pre{color:var(--ik-ink)!important}
-.tl .c{color:var(--ik-ink-3)!important}
-.tl .p,.tl .ok{color:var(--ik-ivy)!important}
-.tl .cmd{color:var(--ik-ink)!important}
-.tl .dim{color:var(--ik-ink-3)!important}
-.tl .warn{color:#8f5800!important}
-.term-steps{border-top-color:var(--ik-line)!important}
-.term-step{color:var(--ik-ink-3)!important}
-.doc code{background:var(--ik-mist)!important;color:var(--ik-ivy)!important}
-.doc pre code{background:none!important;color:inherit!important}
-.note{background:var(--ik-paper-2)!important;border-left-color:var(--ik-ivy)!important}
-thead th{background:var(--ik-paper-2)!important}
-h1.title{font-weight:500!important;letter-spacing:0!important}
-.doc code,.tl{overflow-wrap:anywhere}
-@media (max-width:640px){.doc pre{white-space:pre-wrap!important;overflow-wrap:anywhere}table{display:block;max-width:100%;overflow-x:auto}}
-</style>
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IvyeaAgent · 安装指南</title>
+<meta name="description" content="在 Windows、macOS 或 Linux 上安装 IvyeaAgent，完成配置并验证本机服务。">
+<meta property="og:type" content="website"><meta property="og:title" content="IvyeaAgent · 安装指南">
+<meta property="og:description" content="在 Windows、macOS 或 Linux 上安装 IvyeaAgent，完成配置并验证本机服务。"><meta property="og:url" content="https://agent.ivyea.com/install.html">
+<meta property="og:image" content="https://agent.ivyea.com/assets/ivy/agent.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://agent.ivyea.com/install.html"><link rel="icon" href="/assets/ivy/mark.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('ivyea-theme')||'light'}catch(e){}</script>
+<link rel="preload" href="/kit/fonts/inter.woff2" as="font" crossorigin>
+<link rel="stylesheet" href="/assets/ivy/ivy-18c6a245d8.css"><script src="/assets/ivy/ivy-f5f74e1645.js" defer></script>
 </head>
-<body>
-<div class="orb orb1"></div>
-
-<div class="ik-hero-bg" aria-hidden="true"><canvas class="ik-field" data-host="window" data-i="0.7" data-fx="0.72" data-fy="0.5"></canvas></div>
-<header class="ik-top">
-  <div class="ik-bar">
-    <a class="ik-brand" href="index.html"><img src="https://ivyea.com/brand/agent.png" alt="" width="28" height="28" style="border-radius:7px">Ivyea Agent</a>
-    <nav class="ik-nav" id="navLinks">
-      <a href="index.html#features"><span class="n">01</span>能力</a>
-      <a href="install.html" aria-current="page"><span class="n">02</span>安装</a>
-      <a href="docs.html"><span class="n">03</span>文档</a>
-      <a href="index.html#embed"><span class="n">04</span>嵌入 Ops</a>
-    </nav>
-    <div class="ik-act">
-      <a class="ik-gh" href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
-      <a class="ik-btn sm" href="install.html">安装 <span class="arr">→</span></a>
-      <button class="ik-menu" id="menuToggle" type="button" aria-label="菜单" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 5h12M2 11h12"/></svg></button>
-    </div>
-  </div>
-</header>
-
-<div class="wrap">
+<body class="agent" id="top"><a class="skip" href="#main"><span data-en="Skip to content">跳到正文</span></a>
+<header><div class="wrap bar"><a class="brand" href="/"><img alt="" width="34" height="34" src="/assets/ivy/mark.png">IvyeaAgent</a>
+<nav id="menu" aria-label="导航 / Navigation"><a class="" href="/#why"><span data-en="Pipeline">工作流</span></a><a class="" href="/#features"><span data-en="Tools">工具</span></a><a class="" href="/docs.html"><span data-en="Docs">文档</span></a><a class="" href="/install.html"><span data-en="Setup">安装指南</span></a><a class="narrow" href="https://github.com/Hector-xue/ivyea-agent">GitHub ↗</a></nav>
+<div class="tools"><button class="lang" aria-label="切换语言 / Language">EN</button><button aria-label="切换主题 / Theme" class="theme"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg></button><a class="git" href="https://github.com/Hector-xue/ivyea-agent">GitHub ↗</a><a class="navcta" href="/#install"><span data-en="Install">安装</span></a><button class="toggle" aria-label="菜单 / Menu" aria-expanded="false" aria-controls="menu"><i></i><i></i></button></div></div></header>
+<main id="main"><div class="wrap">
   <div class="doc-grid">
     <aside class="toc" id="toc">
-      <div class="toc-h">安装目录</div>
-      <a href="#quick">最快安装</a>
-      <a href="#what">脚本做了什么</a>
-      <a href="#requirements">系统要求</a>
-      <a href="#version">固定版本</a>
-      <a href="#manual">pipx / 手动安装</a>
-      <a href="#onboard">首次配置</a>
-      <a href="#verify">验证与维护</a>
-      <a href="#offline">离线内网部署</a>
-      <a href="#trouble">故障排查</a>
+      <div class="toc-h" data-en="On this page">安装目录</div>
+      <a href="#quick" data-en="Choose an installer">选择安装方式</a>
+      <a href="#what" data-en="What the script does">脚本会做什么</a>
+      <a href="#requirements" data-en="Requirements">系统要求</a>
+      <a href="#version" data-en="Pin a version">固定版本</a>
+      <a href="#manual" data-en="From source">从源码安装</a>
+      <a href="#onboard" data-en="First run">首次配置</a>
+      <a href="#verify" data-en="Maintenance">验证与维护</a>
+      <a href="#offline" data-en="Offline installation">离线与内网</a>
+      <a href="#trouble" data-en="Troubleshooting">故障排查</a>
     </aside>
-
     <article class="doc">
-      <p class="eyebrow">Install guide · v1.2.3</p>
-      <h1>安装 Ivyea Agent</h1>
-      <p class="doc-intro">一条命令装完，三步就能对话。安装脚本会自动检测 Python、装好 pipx、拉取最新 Release，把 <code>ivyea</code> 作为独立命令放进 PATH——不污染系统 Python，升级卸载都干净。Windows / macOS / Linux 三平台，CI 全绿。</p>
+      <p class="eyebrow">Install guide · v1.17.1</p>
+      <h1  data-en="Install IvyeaAgent">安装 IvyeaAgent</h1>
+      <p class="doc-intro" data-en="Choose an installation method for your machine. Try a local report, then connect models, stores or your workspace as needed.">选择适合你电脑的安装方式。先用一份本地报表体验，再按需要连接模型、店铺或工作台。</p>
+      <h2 id="quick" data-en="Choose an installer">选择安装方式</h2>
 
-      <!-- ── 最快安装 ── -->
-      <h2 id="quick">最快安装</h2>
-      <p class="lead">选择你的系统与方式，复制整段运行即可。<b>一键脚本</b>是最省心的方式；已经装好 pipx 的用 <b>pipx</b> 直装源码。</p>
+      <p  data-en="If pipx is already available, install the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/releases/download/v1.17.1/ivyea_agent-1.17.1-py3-none-any.whl&quot;&gt;release wheel&lt;/a&gt; directly. The scripts run locally. Inspect the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/scripts/install.sh&quot;&gt;Bash&lt;/a&gt; or &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/scripts/install.ps1&quot;&gt;PowerShell&lt;/a&gt; source before use.">已有 pipx 时，可直接安装<a href="https://github.com/Hector-xue/ivyea-agent/releases/download/v1.17.1/ivyea_agent-1.17.1-py3-none-any.whl">正式版 wheel</a>。脚本会在本机运行，请先查看 <a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/scripts/install.sh">Bash</a> 或 <a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/scripts/install.ps1">PowerShell</a> 源码。</p>
 
       <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="term-os-tabs">
-            <button class="term-os active" data-os="linux">Linux / macOS</button>
-            <button class="term-os" data-os="windows">Windows</button>
-          </span>
-          <span class="term-os-sep"></span>
-          <span class="term-os-tabs">
-            <button class="term-os active" data-method="script">一键脚本</button>
-            <button class="term-os" data-method="pipx">pipx</button>
-          </span>
-          <button class="term-copy" id="copyBtn">⧉ 复制</button>
-        </div>
-        <div class="term-body">
-<div class="os-pane" data-pane="linux-script">
-<div class="tl"><span class="c"># 1 · 一键安装（自动装 pipx，拉最新 Release wheel）</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.sh | bash</span></div>
-<div class="tl"><span class="dim">[ivyea] 使用 Python 3.11.9</span></div>
-<div class="tl"><span class="dim">[ivyea] 安装 ivyea-agent（来源：Release wheel v1.2.3）…</span></div>
-<div class="tl"><span class="ok">[ivyea] ✓ 安装完成。</span></div>
-<div class="tl"><span class="c"># 2 · 首次引导：选模型 → 配 key（可选接领星）</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea onboard</span></div>
-<div class="tl"><span class="c"># 3 · 开始对话</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea chat</span></div>
-<div class="tl"><span class="ok">→ 对话式运营 Agent 就绪</span>  <span class="ok">✓</span></div>
+  <div class="term-bar">
+    <span class="term-os-tabs"><button class="term-os active" type="button" data-os="linux" aria-pressed="true" data-en="Linux / macOS">Linux / macOS</button><button class="term-os" type="button" data-os="windows" aria-pressed="false" data-en="Windows">Windows</button></span>
+    <span class="term-os-sep"></span>
+    <span class="term-os-tabs"><button class="term-os active" type="button" data-method="script" aria-pressed="true" data-en="Script">脚本</button><button class="term-os" type="button" data-method="pipx" aria-pressed="false" data-en="pipx">pipx</button></span>
+    <button class="term-copy" id="copyBtn" type="button" aria-live="polite" data-en="Copy">复制</button>
+  </div>
+  <div class="term-body">
+    <div class="os-pane" data-pane="linux-script"><div class="tl"><span aria-hidden="true" class="p">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/Hector-xue/ivyea-agent/v1.17.1/scripts/install.sh | IVYEA_VERSION=v1.17.1 bash</span></div>
+<div class="tl"><span aria-hidden="true" class="p">$ </span><span class="cmd">ivyea --version</span></div></div>
+    <div class="os-pane" data-pane="windows-script" hidden><div class="tl"><span aria-hidden="true" class="p">PS&gt; </span><span class="cmd">$env:IVYEA_VERSION = &quot;v1.17.1&quot;</span></div>
+<div class="tl"><span aria-hidden="true" class="p">PS&gt; </span><span class="cmd">(Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Hector-xue/ivyea-agent/v1.17.1/scripts/install.ps1).Content | Invoke-Expression</span></div>
+<div class="tl"><span aria-hidden="true" class="p">PS&gt; </span><span class="cmd">ivyea --version</span></div></div>
+    <div class="os-pane" data-pane="linux-pipx" hidden><div class="tl"><span aria-hidden="true" class="p">$ </span><span class="cmd">pipx install &quot;https://github.com/Hector-xue/ivyea-agent/releases/download/v1.17.1/ivyea_agent-1.17.1-py3-none-any.whl&quot;</span></div>
+<div class="tl"><span aria-hidden="true" class="p">$ </span><span class="cmd">ivyea --version</span></div></div>
+    <div class="os-pane" data-pane="windows-pipx" hidden><div class="tl"><span aria-hidden="true" class="p">PS&gt; </span><span class="cmd">pipx install &quot;https://github.com/Hector-xue/ivyea-agent/releases/download/v1.17.1/ivyea_agent-1.17.1-py3-none-any.whl&quot;</span></div>
+<div class="tl"><span aria-hidden="true" class="p">PS&gt; </span><span class="cmd">ivyea --version</span></div></div>
+  </div>
 </div>
-<div class="os-pane" data-pane="windows-script" hidden>
-<div class="tl"><span class="c"># 1 · 一键安装（PowerShell，自动装 pipx / 拉 Release）</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">iwr https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.ps1 -UseBasicParsing | iex</span></div>
-<div class="tl"><span class="dim">[ivyea] 安装 ivyea-agent（来源：Release wheel v1.2.3）…</span></div>
-<div class="tl"><span class="ok">[ivyea] ✓ 安装完成。若 ivyea 不能直接执行，请重开 PowerShell。</span></div>
-<div class="tl"><span class="c"># 2 · 首次引导：选模型 → 配 key</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">ivyea onboard</span></div>
-<div class="tl"><span class="c"># 3 · 开始对话</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">ivyea chat</span></div>
-<div class="tl"><span class="ok">→ 对话式运营 Agent 就绪</span>  <span class="ok">✓</span></div>
-</div>
-<div class="os-pane" data-pane="linux-pipx" hidden>
-<div class="tl"><span class="c"># 1 · 用 pipx 从源码安装（已装 pipx 时）</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">pipx install git+https://github.com/Hector-xue/ivyea-agent.git</span></div>
-<div class="tl"><span class="c"># 2 · 首次引导</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea onboard</span></div>
-<div class="tl"><span class="c"># 3 · 开始对话</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea chat</span></div>
-<div class="tl"><span class="ok">→ 对话式运营 Agent 就绪</span>  <span class="ok">✓</span></div>
-</div>
-<div class="os-pane" data-pane="windows-pipx" hidden>
-<div class="tl"><span class="c"># 1 · 用 pipx 从源码安装（已装 pipx 时）</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">pipx install git+https://github.com/Hector-xue/ivyea-agent.git</span></div>
-<div class="tl"><span class="c"># 2 · 首次引导</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">ivyea onboard</span></div>
-<div class="tl"><span class="c"># 3 · 开始对话</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">ivyea chat</span></div>
-<div class="tl"><span class="ok">→ 对话式运营 Agent 就绪</span>  <span class="ok">✓</span></div>
-</div>
-        </div>
-        <div class="term-steps">
-          <span class="term-step"><span class="n">1</span>安装</span><span class="term-step arw">→</span>
-          <span class="term-step"><span class="n">2</span>配置模型</span><span class="term-step arw">→</span>
-          <span class="term-step"><span class="n">3</span>对话</span>
-        </div>
-      </div>
-      <div class="note">看不到 <code>ivyea</code> 命令？多半是 PATH 还没刷新。<b>重开一个终端</b>即可；Linux/macOS 也可先临时执行 <code>export PATH="$HOME/.local/bin:$PATH"</code>。</div>
 
-      <!-- ── 脚本做了什么 ── -->
-      <h2 id="what">一键脚本做了什么</h2>
-      <p class="lead">脚本是幂等的——重复运行就是升级到最新版。全过程只做这四件事，任何一步失败都会给出明确提示：</p>
-      <div class="flow">
-        <div class="step"><div class="k">01</div><h4>检测 Python</h4><p>找 Python 3.9+，缺失时按系统包管理器（apt/dnf/yum/apk/brew）尝试自动安装。</p></div>
-        <div class="step"><div class="k">02</div><h4>准备 pipx</h4><p>没有 pipx 就装一个，并把 <code>~/.local/bin</code> 加入 PATH，隔离运行环境。</p></div>
-        <div class="step"><div class="k">03</div><h4>拉 Release</h4><p>从 GitHub Release 直链下载 wheel（绕开 API 限流）；不可用时回退 git 源码。</p></div>
-        <div class="step"><div class="k">04</div><h4>装好自检</h4><p><code>pipx install</code> 后跑 <code>self doctor</code>，并初始化本地检索索引。</p></div>
-      </div>
+      <p  data-en="Start in an empty folder in a fresh terminal. Review any system prompts. If the command is missing after installation, reopen your terminal and run &lt;code&gt;ivyea --version&lt;/code&gt;.">请在新终端的空目录下安装。遇到系统提示时先核对操作。若安装完成后仍找不到命令，重新打开终端再运行 <code>ivyea --version</code>。</p>
 
-      <!-- ── 系统要求 ── -->
-      <h2 id="requirements">系统要求</h2>
-      <table>
-        <thead><tr><th>项目</th><th>要求</th></tr></thead>
-        <tbody>
-          <tr><td>Python</td><td>3.9 或更高（脚本会自动检测，必要时尝试自动安装）。</td></tr>
-          <tr><td>系统</td><td>Windows、macOS、Linux。CI 三平台 × Python 3.9 / 3.11 / 3.12 全绿。</td></tr>
-          <tr><td>网络</td><td>在线安装需能访问 GitHub。国内可设 <code>PIP_INDEX_URL</code> 走镜像，私有仓库设 <code>GITHUB_TOKEN</code>；完全离线见「离线内网部署」。</td></tr>
-          <tr><td>模型</td><td>DeepSeek、OpenAI 兼容、Anthropic、Gemini、OpenAI Codex 等任选其一作主脑，<code>ivyea onboard</code> 里配置。</td></tr>
-        </tbody>
-      </table>
+      <p  data-en="Start with &lt;code&gt;ivyea onboard&lt;/code&gt;. For local analysis, skip model setup and follow the &lt;a href=&quot;docs.html#quickstart&quot;&gt;report walkthrough&lt;/a&gt;.">初次使用请先运行 <code>ivyea onboard</code>。仅分析本机文件可先跳过模型配置，按<a href="docs.html#quickstart">报表示例</a>体验。</p>
 
-      <!-- ── 固定版本 ── -->
-      <h2 id="version">固定版本安装</h2>
-      <p class="lead">团队协作时建议固定版本，避免不同成员装到不同 Release。用 <code>IVYEA_VERSION</code> 指定标签即可。</p>
-      <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="t">固定 v1.2.3</span>
-        </div>
-        <div class="term-body">
-<div class="tl"><span class="c"># Linux / macOS</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.sh | IVYEA_VERSION=v1.2.3 bash</span></div>
-<div class="tl">&nbsp;</div>
-<div class="tl"><span class="c"># Windows PowerShell</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">$env:IVYEA_VERSION="v1.2.3"</span></div>
-<div class="tl"><span class="p">PS&gt; </span><span class="cmd">iwr https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.ps1 -UseBasicParsing | iex</span></div>
-</div>
-      </div>
+      <h2 id="what" data-en="What the script does">脚本会做什么</h2>
 
-      <!-- ── pipx / 手动 ── -->
-      <h2 id="manual">pipx / 手动安装</h2>
-      <p class="lead">不想跑脚本，或想直接从源码装，用 pipx 一行即可。开发者用 editable 模式跑本地改动。</p>
-      <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="t">pipx / venv</span>
-        </div>
-        <div class="term-body">
-<div class="tl"><span class="c"># A · pipx 从源码直装（推荐给已有 pipx 的人）</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">pipx install git+https://github.com/Hector-xue/ivyea-agent.git</span></div>
-<div class="tl">&nbsp;</div>
-<div class="tl"><span class="c"># B · 开发者：clone + editable，改代码即时生效</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">git clone https://github.com/Hector-xue/ivyea-agent.git</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">cd ivyea-agent</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">python -m venv .venv &amp;&amp; . .venv/bin/activate</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">pip install -e ".[dev,anthropic]"</span></div>
-</div>
-      </div>
-      <div class="note">需要<b>本地语义检索</b>（sentence-transformers）时，一键脚本加 <code>IVYEA_WITH_SEMANTIC=1</code>，或 pipx 装完执行 <code>pipx inject ivyea-agent "sentence-transformers>=3.0"</code>。不装也能用，默认回退本地 hash 索引。</div>
+      <div class="flow"><div class="step"><div class="k">01</div><h4  data-en="Check Python">检测环境</h4><p  data-en="Find Python and try system tools if it is missing.">查找 Python，缺少时尝试通过系统工具安装。</p></div><div class="step"><div class="k">02</div><h4  data-en="Isolate packages">隔离依赖</h4><p  data-en="Use pipx online or a dedicated virtual environment offline.">在线安装使用 pipx，离线包使用独立虚拟环境。</p></div><div class="step"><div class="k">03</div><h4  data-en="Select the build">选择版本</h4><p  data-en="Prefer a wheel. Git sources may be used if unavailable.">优先下载 wheel，无法获取时可能改用 Git 源码。</p></div><div class="step"><div class="k">04</div><h4  data-en="Verify">安装后检查</h4><p  data-en="Run installation diagnostics and initialize the local index.">尝试执行安装诊断，初始化本地检索索引。</p></div></div>
 
-      <!-- ── 首次配置 ── -->
-      <h2 id="onboard">首次配置</h2>
-      <p class="lead"><code>ivyea onboard</code> 是交互式引导：选主脑模型、填 API key、可选接入领星 OpenAPI、生成 <code>AGENTS.md</code> 持久指令。全程回车即用默认值。</p>
-      <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="t">ivyea onboard</span>
-        </div>
-        <div class="term-body">
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea onboard</span></div>
-<div class="tl"><span class="dim">选择主脑模型：</span></div>
-<div class="tl"><span class="ok">  ›</span> deepseek · openai · anthropic · gemini · openai-codex …</div>
-<div class="tl"><span class="dim">填入 API key（留空可稍后 ivyea config 补）：</span> <span class="cmd">••••••••</span></div>
-<div class="tl"><span class="dim">接入领星 OpenAPI 广告数据？(y/N)：</span> <span class="cmd">N</span></div>
-<div class="tl"><span class="ok">✓ 已写入 ~/.ivyea/settings.json 与 .env</span></div>
-<div class="tl"><span class="ok">✓ 已生成 AGENTS.md（持久运营指令）</span></div>
-<div class="tl"><span class="dim">下一步：ivyea chat</span></div>
-</div>
-      </div>
-      <p>之后随时可用这些命令查看或修改配置：</p>
-      <pre><code>ivyea config show            # 查看当前配置
-ivyea config set key value   # 改单项
-ivyea model                  # 查看 / 切换主脑模型（交互）</code></pre>
-      <div class="note">配置、记忆与知识库默认都在 <code>~/.ivyea/</code>：<code>settings.json</code>、<code>.env</code>、<code>mcp.json</code>、<code>memory.db</code> 和用户知识库。备份这个目录就是备份全部状态。</div>
+      <div class="note" data-en="Installer scripts can replace an existing version and change your environment. For a reproducible deployment, use the wheel from the specified &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1&quot;&gt;release&lt;/a&gt; and verify the installed version.">安装脚本可替换已有版本并更改本机环境。团队部署或要求固定构建时，建议使用指定 <a href="https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1">Release</a> 的 wheel，并核实安装结果。</div>
 
-      <!-- ── 验证与维护 ── -->
-      <h2 id="verify">验证与维护</h2>
-      <p class="lead"><code>ivyea doctor</code> 一键体检：配置、依赖、知识库、磁盘、领星 / MCP 连接。装完跑一次确认无红灯。</p>
-      <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="t">ivyea doctor</span>
-        </div>
-        <div class="term-body">
-<div class="tl"><span class="p">$ </span><span class="cmd">ivyea doctor</span></div>
-<div class="tl"><span class="ok">✓</span> Python 3.11.9 · ivyea-agent 1.2.1</div>
-<div class="tl"><span class="ok">✓</span> 主脑模型已配置 · API key 就绪</div>
-<div class="tl"><span class="ok">✓</span> 知识库 · 本地检索索引已建</div>
-<div class="tl"><span class="ok">✓</span> 数据目录 ~/.ivyea 可写 · 磁盘空间充足</div>
-<div class="tl"><span class="dim">○</span> <span class="dim">领星 OpenAPI 未接入（可选，ivyea lingxing setup）</span></div>
-</div>
-      </div>
-      <p>升级与卸载都走 <code>ivyea self</code>（默认 dry-run，加 <code>--execute</code> 才真正执行）：</p>
-      <pre><code>ivyea self upgrade --execute              # 升级到最新 Release
-ivyea self upgrade --version v1.2.3 --execute   # 升到指定版本
-ivyea self uninstall --execute            # 卸载（保留数据）
-ivyea self uninstall --remove-data --execute    # 卸载并删除 ~/.ivyea</code></pre>
-      <p>重新跑一键安装脚本也会把已装的 ivyea 升级到最新版，效果等同 <code>self upgrade</code>。</p>
+      <h2 id="requirements" data-en="Requirements">系统要求</h2>
 
-      <!-- ── 离线部署 ── -->
-      <h2 id="offline">离线内网部署</h2>
-      <p class="lead">内网或无外网机器：在有网的机器上打一个离线包（含 wheelhouse 与启动器），复制进内网解压安装，全程不下载任何 Python 包。</p>
-      <div class="term">
-        <div class="term-bar">
-          <span class="d" style="background:#ff5f57"></span>
-          <span class="d" style="background:#febc2e"></span>
-          <span class="d" style="background:#28c840"></span>
-          <span class="t">离线包</span>
-        </div>
-        <div class="term-body">
-<div class="tl"><span class="c"># 有网机器：生成离线包</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">python scripts/build_offline_bundle.py</span></div>
-<div class="tl"><span class="dim">产物在 dist/offline/：</span></div>
-<div class="tl"><span class="dim">  ivyea-agent-offline-1.2.1.tar.gz   (Linux / macOS)</span></div>
-<div class="tl"><span class="dim">  ivyea-agent-offline-1.2.1.zip      (Windows)</span></div>
-<div class="tl">&nbsp;</div>
-<div class="tl"><span class="c"># 内网机器：解压后安装（不联网）</span></div>
-<div class="tl"><span class="p">$ </span><span class="cmd">bash install.sh</span>  <span class="dim"># Windows: powershell -ExecutionPolicy Bypass -File .\install.ps1</span></div>
-<div class="tl"><span class="ok">[ivyea] ✓ 离线安装完成。</span></div>
-</div>
-      </div>
-      <div class="note">要把<b>本地语义检索依赖或 embedding 模型</b>也打进离线包，加 <code>--with-semantic</code>（可选 <code>--semantic-model-dir</code> 指定预下载的模型目录），详见 README。</div>
+      <table><thead><tr><th scope="col" data-en="Item">项目</th><th scope="col" data-en="Requirements">要求</th></tr></thead>
+<tbody><tr><td  data-en="Platform">平台</td><td  data-en="PowerShell on Windows. Bash on Linux and macOS.">Windows 使用 PowerShell，macOS 和 Linux 使用 Bash。</td></tr>
+<tr><td>Python</td><td  data-en="3.9 or newer. Check the availability of dependency wheels for your architecture.">3.9 或更高版本。请先检查系统架构与所需依赖是否有匹配的 wheel。</td></tr>
+<tr><td  data-en="Dependencies">依赖</td><td  data-en="Online scripts use pipx. Git is needed for source installs. The CLI needs no Node.js or separate database service.">在线脚本使用 pipx。源码安装需要 Git。CLI 无需 Node.js 或独立数据库服务。</td></tr>
+<tr><td  data-en="Extras">可选功能</td><td  data-en="&lt;code&gt;desk&lt;/code&gt; supports Windows nodes, &lt;code&gt;member&lt;/code&gt; adds browser access and &lt;code&gt;feishu&lt;/code&gt; adds the Feishu receiver."><code>desk</code> 用于 Windows 节点，<code>member</code> 用于会员浏览器，<code>feishu</code> 用于飞书接收端。</td></tr></tbody></table>
 
-      <!-- ── 故障排查 ── -->
-      <h2 id="trouble">故障排查</h2>
-      <table>
-        <thead><tr><th>现象</th><th>处理方式</th></tr></thead>
-        <tbody>
-          <tr><td>装完找不到 <code>ivyea</code></td><td>PATH 未刷新。重开终端；或执行 <code>pipx ensurepath</code> 后重开，Linux/macOS 也可 <code>export PATH="$HOME/.local/bin:$PATH"</code>。</td></tr>
-          <tr><td>Python 版本太低</td><td>安装 Python 3.9+。Windows 从 python.org 安装时务必勾选 <b>Add Python to PATH</b>。</td></tr>
-          <tr><td>Release 读取失败 / 403</td><td>多为 GitHub API 限流或私有仓库。设 <code>GITHUB_TOKEN</code>，或设 <code>IVYEA_REF=main</code> 从 git 源码安装。</td></tr>
-          <tr><td>pip 下载太慢</td><td>设镜像：<code>PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple</code>（放在安装命令前）。</td></tr>
-          <tr><td>Windows 报执行策略限制</td><td>当前会话放行：<code>Set-ExecutionPolicy -Scope Process Bypass</code>，再运行安装命令。</td></tr>
-          <tr><td>中文 CSV 乱码</td><td>优先用 <code>.xlsx</code>，或把 CSV 另存为 UTF-8 编码。</td></tr>
-        </tbody>
-      </table>
-      <p style="margin-top:20px">还有问题？到 <a href="https://github.com/Hector-xue/ivyea-agent" target="_blank" rel="noreferrer" style="color:var(--green);font-weight:600">GitHub</a> 提 issue，或看 <a href="docs.html" style="color:var(--green);font-weight:600">完整文档</a> 与 <a href="docs.html#deploy" style="color:var(--green);font-weight:600">服务器部署</a>。</p>
+      <h2 id="version" data-en="Pin a version">固定版本</h2>
+
+      <p  data-en="The examples above use &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1&quot;&gt;v1.17.1&lt;/a&gt;. If you downloaded its wheel, run the following command from the download directory. Check filenames on the release page when switching versions.">上方命令示范 <a href="https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1">v1.17.1</a>。下载 wheel 后，也可在文件所在目录运行下方命令。想换版本，请核对相应发布页上的文件名。</p>
+
+      <pre tabindex="0"><code>pipx install ./ivyea_agent-1.17.1-py3-none-any.whl
+ivyea --version</code></pre>
+
+      <p  data-en="The scripts accept &lt;code&gt;IVYEA_VERSION&lt;/code&gt; for release tags, &lt;code&gt;IVYEA_REF&lt;/code&gt; for Git references and &lt;code&gt;IVYEA_LOCAL&lt;/code&gt; for local sources. A detected local wheelhouse takes precedence.">脚本可用 <code>IVYEA_VERSION</code> 选择标签。<code>IVYEA_REF</code> 和 <code>IVYEA_LOCAL</code> 分别指定 Git 引用与本机源码。若检测到本地 wheelhouse，脚本会优先使用它。</p>
+
+      <h2 id="manual" data-en="From source">从源码安装</h2>
+
+      <p  data-en="For code changes, check out the release with Git. These Bash examples show two alternatives, pipx and an editable development environment.">如果你要修改代码，可用 Git 检出正式版本。以下为 Bash 示例，选择 pipx 或后面的开发环境即可。</p>
+
+      <pre tabindex="0"><code>git clone --branch v1.17.1 --depth 1 https://github.com/Hector-xue/ivyea-agent.git
+cd ivyea-agent
+pipx install .</code></pre>
+
+      <p  data-en="For development, create a virtual environment in the repository root. On Windows you can invoke pip with the Python interpreter inside the environment.">在源码根目录创建开发环境。Windows 可使用虚拟环境中的 Python 直接运行 pip。</p>
+
+      <pre tabindex="0"><code>python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e &quot;.[dev,anthropic]&quot;</code></pre>
+
+      <div class="note" data-en="Built-in semantic retrieval uses ONNX. For the optional sentence-transformers backend, pipx users can run &lt;code&gt;pipx inject ivyea-agent &amp;quot;sentence-transformers&amp;gt;=3.0&amp;quot;&lt;/code&gt;. See also &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/DESK.md&quot;&gt;node and browser setup&lt;/a&gt;.">内置语义检索使用 ONNX。需要额外的 sentence-transformers 后端时，pipx 用户可运行 <code>pipx inject ivyea-agent &quot;sentence-transformers&gt;=3.0&quot;</code>。另见<a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/DESK.md">节点与浏览器配置</a>。</div>
+
+      <h2 id="onboard" data-en="First run">首次配置</h2>
+
+      <p  data-en="Select a model and authentication method. Connecting Lingxing is optional. External providers receive prompts and related data and may charge for use.">按引导选择模型和认证方式。连接领星账号是可选步骤。使用外部模型时，提示与相关数据会发送给服务提供方，可能产生费用。</p>
+
+      <pre tabindex="0"><code>ivyea onboard
+ivyea model providers
+ivyea model doctor
+ivyea chat</code></pre>
+
+      <p  data-en="Use &lt;code&gt;ivyea config show&lt;/code&gt; to inspect settings and &lt;code&gt;ivyea model&lt;/code&gt; to switch models. By default &lt;code&gt;~/.ivyea/&lt;/code&gt; contains &lt;code&gt;settings.json&lt;/code&gt;, &lt;code&gt;.env&lt;/code&gt;, &lt;code&gt;mcp.json&lt;/code&gt; and &lt;code&gt;memory.db&lt;/code&gt;. Protect your credentials and backups.">用 <code>ivyea config show</code> 查看当前配置，<code>ivyea model</code> 切换模型。默认目录 <code>~/.ivyea/</code> 包含 <code>settings.json</code>、<code>.env</code>、<code>mcp.json</code> 与 <code>memory.db</code>。请妥善保管凭据和备份。</p>
+
+      <h2 id="verify" data-en="Maintenance">验证与维护</h2>
+
+      <p  data-en="Identify your installation method and check dependencies, disk space and optional services. Configure only the integrations you plan to use.">先查看当前安装方式，再检查依赖、磁盘和可选服务。遇到可选集成未配置的提示，按需处理。</p>
+
+      <pre tabindex="0"><code>ivyea self status
+ivyea self doctor
+ivyea doctor</code></pre>
+
+      <p  data-en="Back up before updating. The commands below preview an upgrade or uninstall. Add &lt;code&gt;--execute&lt;/code&gt; only to the command you reviewed. The uninstall option &lt;code&gt;--remove-data&lt;/code&gt; deletes local data.">更新前先备份。以下升级与卸载命令仅预览操作。确认目标后，才在所需的那条命令末尾加 <code>--execute</code>。卸载时 <code>--remove-data</code> 会删除本地数据。</p>
+
+      <pre tabindex="0"><code>ivyea self upgrade --version v1.17.1
+ivyea self uninstall</code></pre>
+
+      <h2 id="offline" data-en="Offline installation">离线与内网</h2>
+
+      <p  data-en="Check the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1&quot;&gt;offline assets&lt;/a&gt; for compatibility with your OS, architecture and Python version. If the dependencies do not match, build an offline package from the repository root on a matching online machine.">正式发布页提供<a href="https://github.com/Hector-xue/ivyea-agent/releases/tag/v1.17.1">离线资源</a>。请先核对目标系统、架构与 Python 版本。若依赖不匹配，在同平台且可联网的构建机上，从源码根目录生成自己的离线包。</p>
+
+      <pre tabindex="0"><code>python -m pip install build
+python scripts/build_offline_bundle.py</code></pre>
+
+      <p  data-en="Transfer the archive from &lt;code&gt;dist/offline/&lt;/code&gt; to the target and extract it. Confirm that &lt;code&gt;wheelhouse/&lt;/code&gt; exists. Run &lt;code&gt;bash install.sh&lt;/code&gt; or &lt;code&gt;.\install.ps1&lt;/code&gt; in Windows PowerShell.">将 <code>dist/offline/</code> 里的压缩包复制到目标机，完整解压。确认 <code>wheelhouse/</code> 存在，运行 <code>bash install.sh</code> 或在 Windows PowerShell 中执行 <code>.\install.ps1</code>。</p>
+
+      <p  data-en="Use &lt;code&gt;--with-semantic&lt;/code&gt; and &lt;code&gt;--semantic-model-dir&lt;/code&gt; for an additional local embedding model. Remote models and online sources still need a connection. See the &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/部署指南.md&quot;&gt;deployment guide&lt;/a&gt;.">可选 <code>--with-semantic</code> 和 <code>--semantic-model-dir</code> 用于额外的本地向量模型。远程模型和在线数据源仍需网络。详见<a href="https://github.com/Hector-xue/ivyea-agent/blob/v1.17.1/docs/部署指南.md">部署指南</a>。</p>
+
+      <h2 id="trouble" data-en="Troubleshooting">故障排查</h2>
+
+      <table><thead><tr><th scope="col" data-en="Problem">问题</th><th scope="col" data-en="What to check">建议</th></tr></thead>
+<tbody><tr><td  data-en="Missing command">找不到命令</td><td  data-en="Reopen your terminal. Check the executable path and PATH with &lt;code&gt;pipx list&lt;/code&gt;.">重新打开终端。pipx 安装后可用 <code>pipx list</code> 核对程序位置和 PATH。</td></tr>
+<tr><td  data-en="Wrong Python">Python 版本不符</td><td  data-en="Check &lt;code&gt;python3 --version&lt;/code&gt; or &lt;code&gt;py --version&lt;/code&gt; and verify the interpreter used for installation.">检查 <code>python3 --version</code> 或 <code>py --version</code>，确认实际安装时使用的解释器。</td></tr>
+<tr><td  data-en="Download failed">下载失败</td><td  data-en="Check connectivity and proxy settings. Download the wheel manually and use an approved package index.">检查 GitHub 连接和代理。可手动下载 wheel，并使用组织允许的 Python 包索引。</td></tr>
+<tr><td  data-en="Script blocked">脚本受限</td><td  data-en="Follow local execution policy. Use an approved pipx installation or contact your administrator.">遵守系统执行策略，改用获准的 pipx 安装方式，或联系管理员。</td></tr>
+<tr><td  data-en="Unreadable CSV">CSV 乱码</td><td  data-en="Save a UTF-8 copy and try again. The patrol command also accepts XLSX.">另存为 UTF-8，再次读取。搜索词巡检也支持 XLSX。</td></tr></tbody></table>
+
+      <p  data-en="Read the &lt;a href=&quot;docs.html&quot;&gt;usage guide&lt;/a&gt; or share your OS, version and sanitized error message in &lt;a href=&quot;https://github.com/Hector-xue/ivyea-agent/issues&quot;&gt;GitHub Issues&lt;/a&gt;.">继续阅读<a href="docs.html">使用指南</a>，或向 <a href="https://github.com/Hector-xue/ivyea-agent/issues">GitHub Issues</a> 提交系统、版本和已脱敏的错误信息。</p>
     </article>
   </div>
 </div>
-
-<!--ik-foot:agent-->
-<footer class="ik-foot">
-  <div class="ik-wrap">
-    <div class="ik-foot-grid">
-      <div>
-        <a class="ik-brand" href="https://ivyea.com/?utm_source=agent&amp;utm_medium=footer"><img src="https://ivyea.com/logo.png?v=3" alt="" width="28" height="28" />Ivyea</a>
-        <p data-zh="把 AI 做成每天在用的产品。" data-en="AI-native products you open and use every day.">把 AI 做成每天在用的产品。</p>
-      </div>
-      <div>
-        <h4 data-zh="产品" data-en="Products">产品</h4>
-        <a href="https://ivyea.com/ops/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">IvyeaOps</a>
-        <a href="https://qianmian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="千面" data-en="Qianmian">千面</a>
-        <a href="https://agent.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" aria-current="page">Ivyea Agent</a>
-        <a href="https://translate.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Translate</a>
-        <a href="https://note.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Note</a>
-      </div>
-      <div>
-        <h4 data-zh="更多" data-en="More">更多</h4>
-        <a href="https://yujian.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="余见" data-en="Yujian">余见</a>
-        <a href="https://wg.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="微光" data-en="Lumen">微光</a>
-        <a href="https://sayday.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="日日说" data-en="Sayday">日日说</a>
-        <a href="https://jobs.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener">Ivyea Jobs</a>
-        <a href="https://amazon.ivyea.com/?utm_source=agent&amp;utm_medium=footer" target="_blank" rel="noopener" data-zh="运营沙盘" data-en="Seller Sandbox">运营沙盘</a>
-      </div>
-      <div>
-        <h4 data-zh="关于" data-en="About">关于</h4>
-        <a href="https://github.com/Hector-xue" target="_blank" rel="noopener">GitHub</a>
-        <a href="mailto:hi@ivyea.com">hi@ivyea.com</a>
-        <button type="button" class="copy" data-copy="xuexiaobao2024y" data-copy-silent><span data-zh="微信" data-en="WeChat">微信</span> xuexiaobao2024y</button>
-      </div>
-    </div>
-    <div class="ik-mark" aria-hidden="true">Ivyea</div>
-    <div class="ik-foot-bottom"><span>© 2026 Ivyea</span><span data-zh="用 AI 做，给每天用。" data-en="Built with AI, for daily use.">用 AI 做，给每天用。</span></div>
-  </div>
-</footer>
-<!--/ik-foot-->
-
-<script src="kit/ivyea-kit.js?v=20261129"></script>
 <script>
-document.getElementById("menuToggle").onclick=()=>document.getElementById("navLinks").classList.toggle("open");
-document.querySelectorAll("#navLinks a").forEach(a=>a.onclick=()=>document.getElementById("navLinks").classList.remove("open"));
 
-// ── 顶部安装终端：OS × 方法 切换 + 复制 ──
-const OS_CMDS={
-  "linux-script":"curl -fsSL https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.sh | bash\nivyea onboard\nivyea chat",
-  "windows-script":"iwr https://raw.githubusercontent.com/Hector-xue/ivyea-agent/main/scripts/install.ps1 -UseBasicParsing | iex\nivyea onboard\nivyea chat",
-  "linux-pipx":"pipx install git+https://github.com/Hector-xue/ivyea-agent.git\nivyea onboard\nivyea chat",
-  "windows-pipx":"pipx install git+https://github.com/Hector-xue/ivyea-agent.git\nivyea onboard\nivyea chat",
-};
-let curOS="linux",curMethod="script";
-function applyTabs(){
-  document.querySelectorAll(".term-os[data-os]").forEach(x=>x.classList.toggle("active",x.dataset.os===curOS));
-  document.querySelectorAll(".term-os[data-method]").forEach(x=>x.classList.toggle("active",x.dataset.method===curMethod));
-  const key=curOS+"-"+curMethod;
-  document.querySelectorAll(".os-pane").forEach(p=>{p.hidden=p.dataset.pane!==key;});
-}
-document.querySelectorAll(".term-os[data-os]").forEach(b=>b.onclick=()=>{curOS=b.dataset.os;applyTabs();});
-document.querySelectorAll(".term-os[data-method]").forEach(b=>b.onclick=()=>{curMethod=b.dataset.method;applyTabs();});
-applyTabs();
-document.getElementById("copyBtn").onclick=async(e)=>{
-  const btn=e.currentTarget,CMDS=OS_CMDS[curOS+"-"+curMethod];
-  try{await navigator.clipboard.writeText(CMDS);}
-  catch{const t=document.createElement("textarea");t.value=CMDS;document.body.appendChild(t);t.select();document.execCommand("copy");t.remove();}
-  btn.textContent="✓ 已复制";setTimeout(()=>{btn.textContent="⧉ 复制";},1600);
-};
+// Copy exactly what is visible in the active panel.
+(() => {
+  const term = document.querySelector('.term');
+  const copy = term.querySelector('#copyBtn');
+  const selection = { os:'linux', method:'script' };
+  const buttons = Array.from(term.querySelectorAll('.term-os'));
+  const isEn = () => document.documentElement.lang.startsWith('en');
+  let restore;
+  const reset = () => { clearTimeout(restore); copy.textContent = isEn() ? 'Copy' : '复制'; };
+  function select() {
+    buttons.forEach(button => {
+      const current = Object.keys(selection).some(key => button.dataset[key] === selection[key]);
+      button.classList.toggle('active', current);
+      button.setAttribute('aria-pressed', String(current));
+    });
+    term.querySelectorAll('.os-pane').forEach(panel => {
+      panel.hidden = panel.dataset.pane !== selection.os + '-' + selection.method;
+    });
+    reset();
+  }
+  buttons.forEach(button => button.addEventListener('click', () => {
+    for (const key of Object.keys(selection)) if (button.dataset[key]) selection[key] = button.dataset[key];
+    select();
+  }));
+  copy.addEventListener('click', async () => {
+    const text = [...term.querySelectorAll('.os-pane:not([hidden]) .cmd')].map(el => el.textContent).join('\n');
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      const box = document.createElement('textarea');
+      box.value = text;
+      box.style.position = 'fixed';
+      box.style.opacity = '0';
+      document.body.appendChild(box);
+      box.select();
+      try { ok = document.execCommand('copy'); } catch {}
+      box.remove();
+      copy.focus();
+    }
+    clearTimeout(restore);
+    copy.textContent = ok ? (isEn() ? 'Copied' : '已复制') : (isEn() ? 'Select text to copy' : '请手动选择复制');
+    restore = setTimeout(reset, 1800);
+  });
+  select();
+})();
 
 // ── TOC 高亮 ──
 const links=[...document.querySelectorAll("#toc a")];
@@ -539,5 +206,10 @@ const io=new IntersectionObserver(es=>{
 },{rootMargin:"-72px 0px -70% 0px"});
 document.querySelectorAll(".doc [id]").forEach(s=>io.observe(s));
 </script>
-</body>
-</html>
+</main>
+<footer><div class="wrap"><div class="base"><div><a href="https://ivyea.com/" class="brand"><img width="32" height="32" alt="" src="/assets/ivy/mark.png">Ivyea</a><p><span data-en="AI tools for everyday work.">把 AI 做成每天在用的产品。</span></p></div>
+<div><b><span data-en="Products">产品</span></b><a class="" href="https://ivyea.com/">Ivyea</a><a class="" href="https://ivyea.com/ops/">IvyeaOps</a><a class="" href="https://note.ivyea.com/">Ivyea Note</a><a class="" href="https://translate.ivyea.com/">Ivyea Translate</a><a class="" href="https://ivyea.com/jobs/">Ivyea Jobs</a></div><div><b><span data-en="Explore">探索更多</span></b><a class="" href="https://qianmian.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Qianmian">千面</span></a><a class="" href="https://amazon.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Seller Sandbox">运营沙盘</span></a><a class="" href="https://yujian.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Yujian">余见</span></a><a class="" href="https://wg.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Lumen">微光</span></a><a class="" href="https://sayday.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Sayday">日日说</span></a><a class="" href="https://mendao.ivyea.com/?utm_source=agent&amp;utm_medium=footer"><span data-en="Mendao">门道社区</span></a></div><div><b><span data-en="Connect">参与</span></b><a class="" href="https://github.com/Hector-xue">GitHub ↗</a><a class="" href="mailto:hi@ivyea.com">hi@ivyea.com</a><a class="" href="https://ivyea.com/#contact"><span data-en="Get in touch">联系与反馈</span></a><a class="" href="https://github.com/Hector-xue/ivyea-agent/issues"><span data-en="Issues">提交问题</span></a><a class="" href="https://github.com/Hector-xue/ivyea-agent/releases"><span data-en="Releases">版本记录</span></a></div></div>
+<div class="credit"><small>© 2026 Ivyea</small><a class="" href="#top"><span data-en="Back to top ↑">回到顶部 ↑</span></a></div></div></footer>
+<dialog aria-label="大图 / Full size"><button aria-label="关闭 / Close">×</button><img alt=""></dialog>
+<div role="status" class="notice"></div>
+</body></html>
