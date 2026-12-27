@@ -41,7 +41,12 @@ def _key(name: str, params: dict) -> str:
 def fetch_dataset(name: str, params: dict, *, force: bool = False) -> list[dict[str, Any]]:
     """带缓存取数。命中且未过期→直接返回；否则真取→入库。force 跳过缓存。"""
     ttl = _TTL.get(name, _DEFAULT_TTL)
-    k = _key(name, params)
+    if name == "asin_profit":
+        # 旧缓存可能把服务端错误存成空表。仅让利润数据改用新键。
+        params = _ds.profit_params(params)
+        k = _key("asin_profit:v2", params)
+    else:
+        k = _key(name, params)
     if not force:
         try:
             conn = _conn()

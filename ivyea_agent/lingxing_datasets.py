@@ -5,9 +5,11 @@ M1 不做缓存层，直连取数；行抽取兼容 data 为 list 或 data.{list
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .lingxing_openapi import LingXingError, call
+from .metrics import num
 
 # 数据集 → {route, method, 必填校验交给上层}
 DATASETS: dict[str, dict[str, Any]] = {
@@ -36,6 +38,63 @@ DATASETS: dict[str, dict[str, Any]] = {
 SELLER_ROUTE = "/erp/sc/data/seller/lists"
 
 
+def _profit_sid(value: Any) -> int:
+    if isinstance(value, str):
+        value = value.strip()
+        if value.isascii() and value.isdigit():
+            try:
+                value = int(value)
+            except ValueError:
+                raise LingXingError("ASIN 利润店铺编号无效") from None
+    if type(value) is not int or value <= 0:
+        raise LingXingError("ASIN 利润店铺编号必须是正整数")
+    return value
+
+
+def profit_params(params: dict[str, Any]) -> dict[str, Any]:
+    """ASIN 利润只接受非空整数数组，不能丢掉错误项后按另一组店铺取数。"""
+    if not isinstance(params, dict) or "sid" in params:
+        raise LingXingError("ASIN 利润请用 sids 指定店铺")
+    raw = params.get("sids")
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if not isinstance(raw, list):
+        raw = [raw]
+    if not raw:
+        raise LingXingError("ASIN 利润必须指定店铺")
+    return {**params, "sids": [_profit_sid(value) for value in raw]}
+
+
+def _check_profit_scope(record: dict[str, Any], sids: list[int]) -> None:
+    if (str(record.get("success", True)).lower() not in ("true", "1")
+            or record.get("error") or record.get("errors")):
+        raise LingXingError("领星 ASIN 利润查询失败")
+    if "sid" in record and _profit_sid(record["sid"]) not in sids:
+        raise LingXingError("领星 ASIN 利润返回了未请求的店铺")
+
+
+def _profit_rows(payload: Any, sids: list[int]) -> list[dict[str, Any]]:
+    # 通用适配层还会放行 code=1，利润接口实测这种响应是业务失败。
+    if not isinstance(payload, dict) or str(payload.get("code")) not in ("0", "200"):
+        raise LingXingError("领星 ASIN 利润查询失败")
+    _check_profit_scope(payload, sids)
+    rows = payload.get("data")
+    if isinstance(rows, dict):
+        _check_profit_scope(rows, sids)
+        rows = next((rows[k] for k in ("list", "records", "rows", "items") if k in rows), None)
+    if not isinstance(rows, list):
+        raise LingXingError("领星 ASIN 利润响应缺少有效行列表")
+    fields = ("totalSalesAmount", "totalAdsCost", "grossProfit", "grossRate")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise LingXingError("领星 ASIN 利润行格式错误")
+        _check_profit_scope(row, sids)
+        # 无 ASIN 的结算行也可能带金额。缺少可用指标时不能当作整行零值。
+        if not any(math.isfinite(num(row.get(k), math.nan)) for k in fields):
+            raise LingXingError("领星 ASIN 利润行缺少有效指标")
+    return rows
+
+
 def _extract_rows(payload: Any) -> list[dict[str, Any]]:
     data = payload.get("data") if isinstance(payload, dict) else payload
     if isinstance(data, list):
@@ -52,6 +111,14 @@ def fetch_dataset(name: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     spec = DATASETS.get(name)
     if not spec:
         raise LingXingError(f"未知数据集: {name}")
+    if name == "asin_profit":
+        params = profit_params(params)
+        try:
+            payload = call(spec["route"], params, method=spec["method"])
+        except Exception:
+            # 上游异常可能带请求地址及响应原文，不能放入巡检缺口或报告。
+            raise LingXingError("领星 ASIN 利润查询失败") from None
+        return _profit_rows(payload, params["sids"])
     payload = call(spec["route"], params, method=spec["method"])
     return _extract_rows(payload)
 

@@ -89,7 +89,7 @@ def status() -> dict[str, Any]:
     if exists:
         conn = _conn()
         chunks = int(conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"])
-        cards = int(conn.execute("SELECT COUNT(DISTINCT source_id) c FROM chunks WHERE source='knowledge'").fetchone()["c"])
+        cards = int(conn.execute("SELECT COUNT(*) c FROM chunks WHERE source='knowledge' AND chunk_index=1").fetchone()["c"])
         memory_chunks = int(conn.execute("SELECT COUNT(*) c FROM chunks WHERE source='memory'").fetchone()["c"])
         row = conn.execute("SELECT value FROM meta WHERE key='updated_at'").fetchone()
         updated_at = row["value"] if row else ""
@@ -123,6 +123,29 @@ def status() -> dict[str, Any]:
     }
 
 
+# 索引保存的整卡字段。版本检查、来源指纹和同步共用同一套字段。
+_CARD_COLUMNS = ("scope", "source_type", "confidence", "freshness", "source_quality",
+                 "source_url", "tags", "body_hash")
+
+
+def _card_fields(card: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        json.dumps(card.get("tags") or [], ensure_ascii=False) if key == "tags" else card.get(key, "")
+        for key in _CARD_COLUMNS
+    )
+
+
+def _indexed_cards():
+    # 同一公开 ID 可以同时属于内置卡和用户卡，旧索引只按 ID 分块。
+    # 仅为同名用户卡分配不同的分块前缀，保留其余现有分块 ID。
+    cards = knowledge.list_cards()
+    builtin_ids = {c["id"] for c in cards if c.get("scope") == "builtin"}
+    for card in cards:
+        collision = card.get("scope") == "user" and card["id"] in builtin_ids
+        prefix = "knowledge_user" if collision else "knowledge"
+        yield f"{prefix}:{card['id']}", card
+
+
 def source_fingerprint(*, emb_status: dict[str, Any] | None = None) -> dict[str, Any]:
     """给 sync 用的廉价变更检测：只看知识与记忆的内容。
 
@@ -130,14 +153,10 @@ def source_fingerprint(*, emb_status: dict[str, Any] | None = None) -> dict[str,
     稀疏向量，换 embedding 后端不影响它存的东西，算进去只会导致无谓的重建。
     """
     del emb_status
-    knowledge_parts = []
-    for card in knowledge.list_cards():
-        knowledge_parts.append("|".join([
-            str(card.get("id", "")),
-            str(card.get("body_hash", "")),
-            str(card.get("freshness", "")),
-            str(card.get("source_quality", "")),
-        ]))
+    knowledge_parts = [
+        (key, card.get("title", ""), *_card_fields(card))
+        for key, card in _indexed_cards()
+    ]
     memory_parts = []
     for row in memory.index_rows():
         memory_parts.append("|".join([
@@ -200,24 +219,19 @@ def _desired_chunks() -> list[tuple[str, tuple, str]]:
     """算出索引**应该**是什么样：[(chunk_id, 行数据, 用于编码的文本)]。"""
     now = time.time()
     out: list[tuple[str, tuple, str]] = []
-    for card in knowledge.list_cards():
-        full = knowledge.get_card(card["id"]) or card
-        body = str(full.get("body") or "")
+    for key, card in _indexed_cards():
+        body = knowledge._read_body(card)
         if not body.strip():
             continue
         for i, text in enumerate(_chunk_text(body), start=1):
-            chunk_id = f"knowledge:{card['id']}:{i}"
+            chunk_id = f"{key}:{i}"
             vector_text = " ".join([
                 str(card.get("id", "")), str(card.get("title", "")),
                 " ".join(card.get("tags") or []), text,
             ])
             out.append((chunk_id, (
                 chunk_id, "knowledge", card["id"], card.get("title", ""), i, text,
-                card.get("scope", "builtin"), card.get("source_type", ""),
-                card.get("confidence", ""), card.get("freshness", ""),
-                card.get("source_quality", ""), card.get("source_url", ""),
-                json.dumps(card.get("tags") or [], ensure_ascii=False),
-                card.get("body_hash", ""), now,
+                *_card_fields(card), now,
             ), vector_text))
     for row in memory.index_rows():
         text = str(row.get("text") or "").strip()
@@ -244,9 +258,13 @@ def sync_incremental(progress: Any = None) -> dict[str, Any]:
     卡住六分钟——**这正是稠密向量一直上不了的真正原因**，不是模型不行。
     """
     conn = _conn()
+    # 身份、标题和摘录也要核对。不同的标题、标签、正文可能拼出相同的编码输入。
+    fields = ("source_id", "title", "chunk_index", "text", *_CARD_COLUMNS)
+    columns = ", ".join(fields)
+    set_fields = ", ".join(f"{name}=?" for name in fields)
     stored = {
-        row["id"]: (row["vector_sig"] or "")
-        for row in conn.execute("SELECT id, vector_sig FROM chunks")
+        row["id"]: row
+        for row in conn.execute(f"SELECT id, vector_sig, {columns} FROM chunks")
     }
     desired = _desired_chunks()
     desired_ids = {chunk_id for chunk_id, _row, _text in desired}
@@ -256,11 +274,17 @@ def sync_incremental(progress: Any = None) -> dict[str, Any]:
         conn.execute("DELETE FROM chunks WHERE id = ?", (cid,))
 
     encoded = 0
+    refreshed = 0
     reused = 0
     total = len(desired)
     for index, (chunk_id, row, vector_text) in enumerate(desired, 1):
         signature = _vector_signature(vector_text)
-        if stored.get(chunk_id) == signature:
+        previous = stored.get(chunk_id)
+        if previous is not None and previous["vector_sig"] == signature:
+            # 来源信息或卡片其他分块变动时，复用本块向量并刷新整卡字段。
+            if row[1] == "knowledge" and tuple(previous)[2:] != row[2:-1]:
+                conn.execute(f"UPDATE chunks SET {set_fields}, updated_at=? WHERE id=?", (*row[2:], chunk_id))
+                refreshed += 1
             reused += 1
             continue
         vector = _encode_chunk(vector_text)
@@ -291,13 +315,13 @@ def sync_incremental(progress: Any = None) -> dict[str, Any]:
     conn.commit()
     chunks = int(conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"])
     cards = int(conn.execute(
-        "SELECT COUNT(DISTINCT source_id) c FROM chunks WHERE source='knowledge'").fetchone()["c"])
+        "SELECT COUNT(*) c FROM chunks WHERE source='knowledge' AND chunk_index=1").fetchone()["c"])
     memory_chunks = int(conn.execute(
         "SELECT COUNT(*) c FROM chunks WHERE source='memory'").fetchone()["c"])
     conn.close()
     # 返回契约要和原来的 rebuild() 一致：rebuild 现在委托给这里，调用方读的还是那几个键。
     return {
-        "ok": True, "changed": bool(encoded or removed),
+        "ok": True, "changed": bool(encoded or removed or refreshed),
         "encoded": encoded, "reused": reused, "removed": len(removed),
         "chunks": chunks, "dense": dense_enabled(),
         "backend": BACKEND, "index_backend": BACKEND, "vector_kind": vector_kind,
@@ -372,9 +396,19 @@ def search(query: str, limit: int = 8, sources: list[str] | tuple[str, ...] | No
     placeholders = ",".join("?" * len(wanted))
     rows = conn.execute(f"SELECT * FROM chunks WHERE source IN ({placeholders})", wanted).fetchall()
     conn.close()
+    # 删除或改写卡片后，旧索引可能一直保留到下次显式同步。
+    # 排序、截断前核对当前版本，不能用陈旧片段挤掉有效结果或送入提示词。
+    current = {
+        (key, card["id"], card.get("title", ""), *_card_fields(card))
+        for key, card in _indexed_cards() if card.get("body_hash")
+    } if "knowledge" in wanted else set()
     hits = []
     terms = _query_terms(q)
     for row in rows:
+        if row["source"] == "knowledge":
+            key = row["id"].rsplit(":", 1)[0]
+            if (key, row["source_id"], row["title"], *(row[name] for name in _CARD_COLUMNS)) not in current:
+                continue
         vec = retrieval_embeddings.decode(row["vector_json"])
         qvec = dense_query if str(vec.get("kind")) == "dense" else sparse_query
         if not qvec:

@@ -29,15 +29,15 @@ def test_changed_card_only_reencodes_its_own_chunks(index, monkeypatch):
     index.sync_incremental()
     from ivyea_agent import knowledge
 
-    real_get_card = knowledge.get_card
+    real_read_body = knowledge._read_body
 
-    def patched(card_id):
-        card = real_get_card(card_id)
-        if card and card_id == "listing.product_detail_page":
-            card = {**card, "body": str(card.get("body") or "") + "\n新增一句用于触发重编。"}
-        return card
+    def patched(card):
+        body = real_read_body(card)
+        if card["id"] == "listing.product_detail_page":
+            body += "\n新增一句用于触发重编。"
+        return body
 
-    monkeypatch.setattr(index.knowledge, "get_card", patched)
+    monkeypatch.setattr(index.knowledge, "_read_body", patched)
     result = index.sync_incremental()
     assert result["encoded"] > 0
     # 绝大多数分块必须是复用的，否则等于又退回全量重建
@@ -101,3 +101,153 @@ def test_query_encoding_follows_stored_vector_kind(index):
     hits = index.search("negative targeting search term", 5, sources=("knowledge",))
     assert hits
     assert all(hit.get("vector_score", 0) > 0 for hit in hits)
+
+
+def test_deleted_knowledge_hidden_before_sync_and_after_reopen(index, ivyea_home, monkeypatch):
+    """Old index files can outlive a service restart. No stale hit may reach MCP."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from ivyea_agent import knowledge, mcp_server, service
+
+    old = knowledge.import_text("Legacy", "RetiredP6Marker " * 100, card_id="user.retired")
+    knowledge.import_text("Current", "RetiredP6Marker control", card_id="user.control")
+    index.sync_incremental()
+    args = {"query": "RetiredP6Marker", "sources": ["knowledge"], "limit": 10}
+    before = index.search(**args)
+    assert sum(r["source_id"] == old["id"] for r in before) >= 2
+    monkeypatch.setattr(index, "sync_incremental", lambda: pytest.fail("unexpected index rebuild"))
+    assert service.knowledge_file_delete(old["path"])["removed_card_ids"] == [old["id"]]
+    assert [r["source_id"] for r in index.search(**args)] == ["user.control"]
+    result = mcp_server.call_tool("ivyea_retrieval_search", args)
+    assert not result["isError"] and "user.retired" not in json.dumps(result)
+    assert "user.control" in json.dumps(result)
+
+    code = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); "
+        "from ivyea_agent import retrieval_index; "
+        "print(json.dumps([r['source_id'] for r in retrieval_index.search(**json.loads(sys.argv[2]))]))"
+    )
+    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "LANG") if k in os.environ}
+    env.update(IVYEA_HOME=str(ivyea_home), HOME=str(ivyea_home), USERPROFILE=str(ivyea_home))
+    reopened = subprocess.check_output(
+        [sys.executable, "-B", "-c", code, str(Path(index.__file__).resolve().parents[1]), json.dumps(args)],
+        cwd=ivyea_home, env=env, timeout=30,
+    )
+    assert json.loads(reopened) == ["user.control"]
+
+
+def test_rewritten_knowledge_hides_old_text_and_reuses_current_chunks(index):
+    from ivyea_agent import knowledge
+
+    prefix = "StableP6Chunk " * 100
+    key = "user.edited"
+    knowledge.import_text("Edited", prefix + "RetiredP6Text", card_id=key)
+    index.sync_incremental()
+    assert any(h["source_id"] == key for h in index.search("RetiredP6Text"))
+    updated = knowledge.import_text("Edited", prefix + "CurrentP6Text", card_id=key)
+    assert all(h["source_id"] != key for h in index.search("RetiredP6Text"))
+    assert index.sync_incremental()["encoded"] == 1
+    hits = [h for h in index.search("StableP6Chunk") if h["source_id"] == key]
+    assert len(hits) == 2 and all(h["body_hash"] == updated["body_hash"] for h in hits)
+    assert any(h["source_id"] == key for h in index.search("CurrentP6Text"))
+
+
+def test_recreated_card_same_body_invalidates_old_title_and_tags(index):
+    from ivyea_agent import knowledge
+
+    key = "user.recreated"
+    body = "P6SameBodyMarker"
+    old = knowledge.import_text("Retired", body, card_id=key, tags=["retired"], source_url="https://old.invalid")
+    index.sync_incremental()
+    knowledge.delete_file(old["path"])
+    new = knowledge.import_text("Current", body, card_id=key, tags=["current"], source_url="https://new.invalid")
+    assert old["body_hash"] == new["body_hash"]
+    assert not index.search("P6SameBodyMarker")
+    assert index.status()["needs_rebuild"]
+    assert index.sync()["encoded"] == 1
+    hit, = index.search(body)
+    assert (hit["title"], hit["tags"], hit["source_url"]) == ("Current", ["current"], "https://new.invalid")
+
+
+@pytest.mark.parametrize("change", [{"source_url": "https://new.invalid"}, {"confidence": "low"},
+                                    {"source_type": "official"}])
+def test_metadata_only_update_refreshes_index_without_reencoding(index, change):
+    from ivyea_agent import knowledge
+
+    args = {"card_id": "user.provenance", "title": "P6Provenance", "body": "P6ProvenanceBody"}
+    knowledge.import_text(**args)
+    first = index.sync_incremental()
+    knowledge.import_text(**args, **change)
+    assert not index.search(args["body"])
+    assert index.status()["needs_rebuild"]
+    result = index.sync_incremental()
+    assert result["changed"] and result["encoded"] == 0 and result["reused"] == first["chunks"]
+    hit, = index.search(args["body"])
+    assert change.items() <= hit.items()
+    assert not index.status()["needs_rebuild"]
+
+
+def test_same_card_id_in_two_scopes_keeps_body_and_provenance_together(index, monkeypatch):
+    from ivyea_agent import knowledge, retrieval
+
+    key = "listing.product_detail_page"
+    original = knowledge.get_card(key)
+    first = index.sync_incremental()
+    marker = "UserScopeP6Marker"
+    user = knowledge.import_text("LocalP6", marker, card_id=key, source_url="https://local.invalid")
+    result = index.sync_incremental()
+    assert result["knowledge_cards"] == index.status()["knowledge_cards"] == first["knowledge_cards"] + 1
+    assert knowledge.get_card(key) == original
+    hit, = index.search(marker)
+    assert (hit["source_id"], hit["scope"], hit["snippet"], hit["source_url"]) == (
+        key, "user", marker, user["source_url"],
+    )
+    sparse, = retrieval._knowledge_vector_hits(marker, 5)
+    assert sparse["scope"] == "user" and sparse["snippet"] == marker
+    hits = [h for h in retrieval.search(key, limit=50, sources=["knowledge"])["hits"]
+            if h.get("source_id") == key]
+    assert {h["scope"] for h in hits} == {"builtin", "user"}
+    assert all((marker in h["snippet"]) == (h["scope"] == "user") for h in hits)
+    # Force a vector-only recall for prompt evidence.
+    monkeypatch.setattr(knowledge, "search", lambda *a, **kw: [])
+    fused, = knowledge._fused_candidates(marker, 5)
+    assert (fused["scope"], fused["snippet"], fused["source_url"]) == ("user", marker, user["source_url"])
+    knowledge.delete_file(user["path"])
+    assert not index.search(marker)
+    assert any(h["source_id"] == key and h["scope"] == "builtin" for h in index.search(key))
+
+
+def test_same_vector_text_preserves_new_title_and_tag_boundaries(index):
+    from ivyea_agent import knowledge
+
+    args = {"card_id": "user.shift", "body": "P6BoundaryMarker"}
+    knowledge.import_text("Header", tags=["old", "tag"], **args)
+    index.sync_incremental()
+    knowledge.import_text("Header old", tags=["tag"], **args)
+    assert index.sync()["encoded"] == 0
+    hit, = index.search(args["body"])
+    assert (hit["title"], hit["tags"]) == ("Header old", ["tag"])
+
+
+def test_legacy_collision_row_hidden_until_correct_scope_synced(index):
+    from ivyea_agent import knowledge
+
+    key = "listing.product_detail_page"
+    marker = "LegacyP6Collision"
+    knowledge.import_text("Local", marker, card_id=key)
+    index.sync_incremental()
+    # Pre-fix DB could store a builtin snippet under a user card's version and unscoped key.
+    conn = index._conn()
+    conn.execute("DELETE FROM chunks WHERE source_id=? AND scope='builtin'", (key,))
+    conn.execute("UPDATE chunks SET id=?, text=? WHERE source_id=? AND scope='user'",
+                 (f"knowledge:{key}:1", "Obsolete builtin text", key))
+    conn.commit()
+    conn.close()
+    assert not index.search(marker)
+    index.sync_incremental()
+    hit, = index.search(marker)
+    assert hit["scope"] == "user" and hit["snippet"] == marker

@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from . import config, memory, term_taxonomy
 from .lingxing_cache import fetch_dataset   # 带缓存的取数（签名同 lingxing_datasets）
-from .lingxing_openapi import LingXingError
+from .lingxing_datasets import LingXingError
 
 # settings 键 → 默认值（移植自 ivyea-ops hub_settings）
 _DEFAULTS = {
@@ -157,7 +157,7 @@ def _store_margin(sid: int) -> Optional[float]:
     end = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
     start = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
     try:
-        rows = fetch_dataset("asin_profit", {"sids": str(sid), "startDate": start, "endDate": end, "length": 500})
+        rows = fetch_dataset("asin_profit", {"sids": [sid], "startDate": start, "endDate": end, "length": 500})
     except LingXingError:
         return None
     rates = []

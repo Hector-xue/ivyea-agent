@@ -122,7 +122,7 @@ class LingxingSource:
         if metric == metrics.PROFIT_ASIN.key:
             if not dates:
                 raise ValueError("profit.asin 需要 window.dates")
-            rows = _paged(dataset, {"sids": str(sid),
+            rows = _paged(dataset, {"sids": [sid],
                                     "startDate": dates[0], "endDate": dates[-1]})
             return [self._profit(r, sid) for r in rows]
 
