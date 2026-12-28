@@ -1,0 +1,5 @@
+Date,Brand,ASIN,Campaign Name,Ad Group Name,Targeting,Match Type,Customer Search Term,Impressions,Clicks,Spend,Orders,Sales
+2026-04-12,Demo,B0DEMO0001,SP Carry,Travel,packing cubes,exact,packing cubes,1200,30,36.00,5,250.00
+2026-04-13,Demo,B0DEMO0001,SP Carry,Travel,packing bags,phrase,mesh packing bags,1500,24,28.80,4,220.00
+2026-04-14,Demo,B0DEMO0001,SP Carry,Travel,pack,broad,packing list,900,22,33.00,0,0.00
+2026-04-15,Demo,B0DEMO0001,SP Carry,Travel,pack,broad,boxes,500,12,18.00,0,0.00
