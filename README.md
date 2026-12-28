@@ -101,7 +101,7 @@ python -m ruff check .
 <img src="docs/assets/wechat-group-qr.png" alt="Ivyea 微信交流群" width="210" />
 <img src="docs/assets/wechat-official-account-qr.jpg" alt="Ivyea 公众号" width="180" />
 
-可以通过 [GitHub Star](https://github.com/Hector-xue/ivyea-agent/stargazers) 或请作者喝杯咖啡支持项目。
+可以通过 [GitHub Star](https://github.com/Hector-xue/ivyea-agent) 或请作者喝杯咖啡支持项目。
 
 <img src="docs/assets/wechat-pay-qr.png" alt="微信收款码" width="210" />
 

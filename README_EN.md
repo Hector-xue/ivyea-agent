@@ -101,7 +101,7 @@ Join the Ivyea community (Ivyea 的精神股东们) on WeChat. If the invitation
 <img src="docs/assets/wechat-group-qr.png" width="194" alt="WeChat group invitation" />
 <img src="docs/assets/wechat-official-account-qr.jpg" width="165" alt="Official Ivyea WeChat account" />
 
-[Star the repository](https://github.com/Hector-xue/ivyea-agent/stargazers) or buy the author a coffee via WeChat Pay.
+[Star the repository](https://github.com/Hector-xue/ivyea-agent) or buy the author a coffee via WeChat Pay.
 
 <img src="docs/assets/wechat-pay-qr.png" width="175" alt="Optional contribution via WeChat Pay" />
 
