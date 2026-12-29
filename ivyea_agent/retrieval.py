@@ -187,12 +187,12 @@ def _knowledge_vector_hits(query: str, limit: int) -> list[dict[str, Any]]:
         return []
     rows = []
     for card in knowledge.list_cards():
-        body = knowledge.get_card(card["id"]) or card
+        body = knowledge._read_body(card)
         text = " ".join([
             str(card.get("id", "")),
             str(card.get("title", "")),
             " ".join(card.get("tags") or []),
-            str(body.get("body") or ""),
+            body,
         ])
         sim = _cosine(qvec, _sparse_vector(text))
         if sim <= 0:
@@ -207,7 +207,7 @@ def _knowledge_vector_hits(query: str, limit: int) -> list[dict[str, Any]]:
             "source": "knowledge",
             "id": card.get("id", ""),
             "title": card.get("title", ""),
-            "snippet": knowledge._snippet(str(body.get("body") or ""), terms),  # local package helper
+            "snippet": knowledge._snippet(body, terms),  # local package helper
             "score": score,
             "scope": card.get("scope", "builtin"),
             "source_type": card.get("source_type", ""),
@@ -314,13 +314,12 @@ def _memory_term_search(query: str, limit: int) -> list[dict[str, Any]]:
 
 
 def _dedupe_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    rows: dict[tuple[str, str, str], dict[str, Any]] = {}
     for hit in hits:
         source = str(hit.get("source", ""))
-        if source == "knowledge_index":
-            key = ("knowledge_index", str(hit.get("source_id") or hit.get("id", "")))
-        else:
-            key = (source, str(hit.get("id", "")))
+        card_id = hit.get("source_id") if source == "knowledge_index" else None
+        scope = str(hit.get("scope", "")) if source.startswith("knowledge") else ""
+        key = (source, scope, str(card_id or hit.get("id", "")))
         existing = rows.get(key)
         if not existing or float(hit.get("score") or 0) > float(existing.get("score") or 0):
             if existing and existing.get("match") and not hit.get("match"):

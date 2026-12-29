@@ -10,7 +10,7 @@ import json
 import os
 from typing import Any, Optional
 
-from .base import LLMError, LLMProvider
+from .base import LLMError, LLMProvider, tool_arguments
 
 DEFAULT_MAX_TOKENS = 4096
 
@@ -127,7 +127,7 @@ def extract_response(response: dict[str, Any]) -> dict[str, Any]:
             tool_calls.append({
                 "id": str(tu.get("toolUseId") or ""),
                 "name": str(tu.get("name") or ""),
-                "arguments": tu.get("input") if isinstance(tu.get("input"), dict) else {},
+                "arguments": tool_arguments(tu.get("name"), tu.get("input")),
             })
     usage = response.get("usage") or {}
     return {

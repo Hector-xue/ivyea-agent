@@ -653,10 +653,10 @@ def _freshness(card: dict[str, Any]) -> str:
     return "stale_needs_review"
 
 
-def get_card(card_id: str) -> dict[str, Any] | None:
+def get_card(card_id: str, *, scope: str = "") -> dict[str, Any] | None:
     _builtin_cached()  # refresh the id->card map
-    card = _BUILTIN_CACHE["by_id"].get(card_id)
-    if card is None:
+    card = _BUILTIN_CACHE["by_id"].get(card_id) if scope in ("", "builtin") else None
+    if card is None and scope in ("", "user"):
         card = next((c for c in _user_cached() if c.get("id") == card_id), None)
     if card is None:
         return None
@@ -1159,11 +1159,11 @@ def _vector_candidates(query: str, limit: int) -> list[dict[str, Any]]:
         hits = retrieval_index.search(query, max(3, min(limit, 12)), sources=("knowledge",))
     except Exception:      # noqa: BLE001
         return []
-    best: dict[str, dict[str, Any]] = {}
+    best: dict[tuple[str, str], dict[str, Any]] = {}
     for hit in hits:
-        card_id = str(hit.get("source_id") or "")
-        if not card_id:
+        if not hit.get("source_id"):
             continue
+        card_id = (hit["source_id"], hit.get("scope", ""))
         current = best.get(card_id)
         if current is None or float(hit.get("vector_score") or 0) > float(current.get("vector_score") or 0):
             best[card_id] = hit
@@ -1187,25 +1187,22 @@ def _fused_candidates(query: str, limit: int) -> list[dict[str, Any]]:
     if not vector:
         return lexical
 
-    ranked: dict[str, float] = {}
-    for rank, row in enumerate(lexical, 1):
-        card_id = str(row["id"])
-        ranked[card_id] = ranked.get(card_id, 0.0) + 1.0 / (_RRF_K + rank)
-    for rank, hit in enumerate(vector, 1):
-        card_id = str(hit.get("source_id") or "")
-        ranked[card_id] = ranked.get(card_id, 0.0) + 1.0 / (_RRF_K + rank)
+    ranked: dict[tuple[str, str], float] = {}
+    by_id = {(row["id"], row.get("scope", "")): row for row in lexical}
+    vector_by_id = {(hit["source_id"], hit.get("scope", "")): hit for hit in vector}
+    for candidates in (by_id, vector_by_id):
+        for rank, key in enumerate(candidates, 1):
+            ranked[key] = ranked.get(key, 0.0) + 1.0 / (_RRF_K + rank)
 
-    by_id = {str(row["id"]): row for row in lexical}
-    vector_by_id = {str(hit.get("source_id") or ""): hit for hit in vector}
     terms = list(_tokenize(query))
     rows: list[dict[str, Any]] = []
-    for card_id in sorted(ranked, key=lambda cid: (-ranked[cid], cid)):
-        row = by_id.get(card_id)
+    for key in sorted(ranked, key=lambda cid: (-ranked[cid], cid)):
+        row = by_id.get(key)
         if row is None:
-            card = get_card(card_id)
+            card = get_card(key[0], scope=key[1])
             if card is None:
                 continue
-            hit = vector_by_id.get(card_id) or {}
+            hit = vector_by_id[key]
             vector_score = float(hit.get("vector_score") or 0.0)
             row = {
                 **card,

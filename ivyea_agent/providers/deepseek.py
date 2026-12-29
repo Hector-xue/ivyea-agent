@@ -5,11 +5,9 @@
 """
 from __future__ import annotations
 
-import json
-
 import httpx
 
-from .base import LLMError, LLMProvider
+from .base import LLMError, LLMProvider, tool_arguments
 
 DEEPSEEK_BASE = "https://api.deepseek.com"
 
@@ -74,9 +72,6 @@ class DeepSeekProvider(LLMProvider):
         tool_calls = []
         for tc in (msg.get("tool_calls") or []):
             fn = tc.get("function", {})
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except Exception:
-                args = {}
+            args = tool_arguments(fn.get("name"), fn.get("arguments"), encoded=True)
             tool_calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
         return {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls}

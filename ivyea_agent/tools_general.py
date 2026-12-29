@@ -937,7 +937,7 @@ def _unknown_params(arguments: dict, schema: dict) -> list:
     """
     import difflib
     props = list((schema.get("properties") or {}).keys())
-    if not props or not isinstance(arguments, dict):
+    if not isinstance(arguments, dict):
         return []
     strict = schema.get("additionalProperties") is False
     out = []
@@ -952,54 +952,63 @@ def _unknown_params(arguments: dict, schema: dict) -> list:
     return out
 
 
+class MCPFailure(str):
+    """保留文本接口，让派发器按类型传递失败，无需从模型可见文本猜状态。"""
+
+
 def t_mcp_call_tool(args: dict, ctx) -> str:
     """调用某个 MCP 服务器的工具。计划模式拒绝；trusted 服务器免审，否则人工审批。"""
     server = (args.get("server") or "").strip()
     tool = (args.get("tool") or "").strip()
     if not server or not tool:
-        return "需要 server 和 tool。先用 mcp_list_tools 查看可用工具。"
+        return MCPFailure("需要 server 和 tool。先用 mcp_list_tools 查看可用工具。")
     spec = _mcp_servers().get(server)
     if not spec:
-        return f"未配置 MCP 服务器：{server}（ivyea mcp list / add）"
-    arguments = args.get("arguments") or {}
+        return MCPFailure(f"未配置 MCP 服务器：{server}（ivyea mcp list / add）")
+    arguments = args.get("arguments", {})
     if isinstance(arguments, str):
         try:
-            arguments = json.loads(arguments or "{}")
+            arguments = json.loads(arguments)
         except ValueError:
-            return "arguments 不是合法的 JSON 对象。"
+            return MCPFailure("arguments 不是合法的 JSON 对象。")
+    if not isinstance(arguments, dict):
+        return MCPFailure("arguments 不是合法的 JSON 对象。")
     from . import mcp_pool
     rows, _ = _mcp_tools(server)
     meta = next((t for t in rows or [] if t.get("name") == tool), None)
     if rows and meta is None:
         import difflib
         near = difflib.get_close_matches(tool, [str(t.get("name")) for t in rows], n=3, cutoff=0.4)
-        return f"{server} 没有工具 {tool}。" + (f"你要的可能是：{'、'.join(near)}。" if near else "")
+        return MCPFailure(f"{server} 没有工具 {tool}。" + (f"你要的可能是：{'、'.join(near)}。" if near else ""))
     # 必填参数先在本地查：不少服务器缺参也回 200，数据却是空的或错的
     need = [k for k in ((meta or {}).get("inputSchema") or {}).get("required") or []
             if k not in arguments]
     if need:
         from . import ops_bridge
-        return (f"{server}.{tool} 缺必填参数：{'、'.join(need)}。参数："
+        return MCPFailure(f"{server}.{tool} 缺必填参数：{'、'.join(need)}。参数："
                 f"{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
     wrong = _unknown_params(arguments, (meta or {}).get("inputSchema") or {})
     if wrong:
         from . import ops_bridge
-        return (f"{server}.{tool} 不认识参数 {'；'.join(wrong)}，没有调用（不少服务器对不认识的参数静默丢弃、"
+        return MCPFailure(f"{server}.{tool} 不认识参数 {'；'.join(wrong)}，没有调用（不少服务器对不认识的参数静默丢弃、"
                 f"照样扣费，回来的却是错的数据）。参数：{ops_bridge.render_params((meta or {}).get('inputSchema'))}")
     readonly = mcp_pool.is_readonly(spec, meta)
     if getattr(ctx, "ops_readonly", False) and not readonly:
-        return f"已拦截：这里只能调声明只读的 MCP 工具，{server}.{tool} 不是。"
+        return MCPFailure(f"已拦截：这里只能调声明只读的 MCP 工具，{server}.{tool} 不是。")
     if getattr(ctx, "plan_mode", False) and not readonly:
-        return f"计划模式（只读）：不调用 MCP 工具 {server}.{tool}（它没有声明只读）。/approve 后再做。"
+        return MCPFailure(f"计划模式（只读）：不调用 MCP 工具 {server}.{tool}（它没有声明只读）。/approve 后再做。")
     if not spec.get("trusted") and not readonly:
         preview = f"调用 MCP 工具 {server}.{tool}　参数：{json.dumps(arguments, ensure_ascii=False)[:300]}"
         decision = permission.request_intent({"op_type": f"mcp_call_tool:{server}.{tool}"}, preview, ctx.perm)
         if decision == permission.ABORT:
-            return "用户终止。"
+            return MCPFailure("用户终止。")
         if decision != permission.APPROVE:
-            return f"已跳过：{preview}"
+            return MCPFailure(f"已跳过：{preview}")
     res, e = _mcp_run(server, lambda c: c.call_tool(tool, arguments), retry=readonly)
-    return e if e else _truncate(_render_mcp_content(res))
+    if e:
+        return MCPFailure(e)
+    text = _truncate(_render_mcp_content(res))
+    return MCPFailure(text) if isinstance(res, dict) and res.get("isError") else text
 
 
 def t_mcp_list_resources(args: dict, ctx) -> str:

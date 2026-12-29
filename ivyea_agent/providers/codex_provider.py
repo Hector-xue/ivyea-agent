@@ -8,21 +8,9 @@ from typing import Any, Iterable, Iterator
 
 import httpx
 
-from .base import LLMError, LLMProvider, RETRIES, RETRYABLE_STATUS, retry_backoff
+from .base import LLMError, LLMProvider, RETRIES, RETRYABLE_STATUS, retry_backoff, tool_arguments
 
 CODEX_MODEL_FALLBACKS = ("gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5-codex")
-
-
-def _json_args(raw: Any) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if not isinstance(raw, str):
-        return {}
-    try:
-        parsed = json.loads(raw or "{}")
-    except json.JSONDecodeError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _codex_account_id(access_token: str) -> str:
@@ -189,7 +177,7 @@ def parse_responses_sse(lines: Iterable[str]) -> Iterator[dict]:
                         tools[idx] = {
                             "id": str(call.get("id") or ""),
                             "name": str(call.get("name") or ""),
-                            "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=False),
+                            "arguments": json.dumps(call["arguments"], ensure_ascii=False),
                         }
             break
 
@@ -198,7 +186,7 @@ def parse_responses_sse(lines: Iterable[str]) -> Iterator[dict]:
         final_tools.append({
             "id": slot["id"],
             "name": slot["name"],
-            "arguments": _json_args(slot["arguments"]),
+            "arguments": tool_arguments(slot["name"], slot["arguments"], encoded=True),
         })
     yield {
         "type": "final",
@@ -226,7 +214,7 @@ def _normalize_response(data: dict) -> dict:
             tool_calls.append({
                 "id": item.get("call_id") or item.get("id") or "",
                 "name": item.get("name") or "",
-                "arguments": _json_args(raw_args),
+                "arguments": tool_arguments(item.get("name"), raw_args, encoded=True),
             })
     if not texts and isinstance(data.get("output_text"), str):
         texts.append(data["output_text"])

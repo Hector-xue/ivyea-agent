@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any, Optional
 
-from .base import LLMError, LLMProvider
+from .base import LLMError, LLMProvider, tool_arguments
 
 _DEFAULT_MAX_TOKENS = 8192
 # Claude 订阅版 OAuth token 打 messages API 的已知硬要求：system 首块须是 Claude Code 身份，否则 401/403。
@@ -182,7 +182,7 @@ def _extract(message: Any) -> dict:
         if bt == "text":
             text_parts.append(block.text)
         elif bt == "tool_use":
-            tool_calls.append({"id": block.id, "name": block.name, "arguments": block.input or {}})
+            tool_calls.append({"id": block.id, "name": block.name, "arguments": tool_arguments(block.name, block.input)})
         elif bt == "thinking":
             thinking.append({"type": "thinking", "thinking": getattr(block, "thinking", ""),
                              "signature": getattr(block, "signature", "")})

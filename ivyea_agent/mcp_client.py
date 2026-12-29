@@ -224,11 +224,18 @@ class MCPClient:
                 data = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if data.get("id") != target_id:
+            if not isinstance(data, dict) or type(data.get("id")) is not type(target_id) or data["id"] != target_id:
                 continue
             if data.get("error"):
                 raise MCPError(f"MCP 错误：{data['error']}")
-            return data.get("result")
+            result = data.get("result")
+            if body["method"] == "tools/call" and (
+                not isinstance(result, dict)
+                or not isinstance(result.get("isError", False), bool)
+                or not (isinstance(result.get("content"), list) or isinstance(result.get("structuredContent"), dict))
+            ):
+                raise MCPError("MCP 错误：stdio 工具响应无效")
+            return result
 
     def _notify(self, method: str, params: Optional[dict] = None) -> None:
         body: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
@@ -263,7 +270,9 @@ class MCPClient:
         return (res or {}).get("tools", []) if isinstance(res, dict) else []
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict[str, Any]:
-        params: dict[str, Any] = {"name": name, "arguments": arguments or {}}
+        if arguments is not None and not isinstance(arguments, dict):
+            raise MCPError("arguments 必须是 JSON 对象")
+        params: dict[str, Any] = {"name": name, "arguments": {} if arguments is None else arguments}
         if self.transport != "stdio":
             params["_meta"] = {"progressToken": f"p{self._id + 1}"}
         return self._rpc("tools/call", params)

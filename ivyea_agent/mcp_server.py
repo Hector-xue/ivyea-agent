@@ -7,19 +7,27 @@ clients such as IvyeaOps, Claude Desktop, Codex-like shells, or other agents.
 from __future__ import annotations
 
 import json
+import re
 import sys
+from pathlib import Path
 from typing import Any, Callable, TextIO
 
-from . import __version__, knowledge, retrieval, service, skills, task_runner
+from . import __version__, knowledge, retrieval, service, skills, structured, task_runner
 
 
 JsonDict = dict[str, Any]
 
 
 def _schema(properties: JsonDict | None = None, required: list[str] | None = None) -> JsonDict:
+    properties = properties or {}
+    for key in required or []:
+        if properties[key]["type"] == "string":
+            properties[key].setdefault("pattern", r"\S")
+    if "root" in properties:
+        properties["root"].update(pattern=r"\S", description="Existing workspace directory. Omit for current directory.")
     return {
         "type": "object",
-        "properties": properties or {},
+        "properties": properties,
         "required": required or [],
         "additionalProperties": False,
     }
@@ -77,13 +85,13 @@ TOOL_DEFS: dict[str, dict[str, Any]] = {
     "ivyea_task_detail": {
         "description": "Load one local agent task with steps and recent events.",
         "inputSchema": _schema({
-            "id": {"type": "string"},
+            "id": {"type": "string", "pattern": r"^(?!\s*$)[^/\\:\x00-\x1f]+(?![\s\S])"},
         }, ["id"]),
     },
     "ivyea_task_resume": {
         "description": "Return the read-only resume prompt/next step for one local agent task.",
         "inputSchema": _schema({
-            "id": {"type": "string"},
+            "id": {"type": "string", "pattern": r"^(?!\s*$)[^/\\:\x00-\x1f]+(?![\s\S])"},
         }, ["id"]),
     },
     "ivyea_trace_list": {
@@ -151,37 +159,63 @@ def list_tools() -> list[JsonDict]:
     return [{"name": name, **spec} for name, spec in TOOL_DEFS.items()]
 
 
+def _argument_error(schema: JsonDict, args: Any) -> str:
+    # JSON Schema counts 1.0 as an integer. Never coerce strings, bools or fractions.
+    if isinstance(args, dict):
+        for key, value in args.items():
+            rule = schema["properties"].get(key)
+            if rule is None:
+                return "unexpected argument"
+            if rule["type"] == "integer" and isinstance(value, float) and value.is_integer():
+                args[key] = int(value)
+            if "pattern" in rule and isinstance(value, str) and not re.search(rule["pattern"], value):
+                return f"{key}: invalid or blank text"
+    errors = structured.validate(args, schema)
+    if errors:
+        return errors[0]
+    if "root" in args:
+        try:
+            if not Path(args["root"]).expanduser().is_dir():
+                return "root: expected an existing directory"
+        except (OSError, ValueError, RuntimeError):
+            return "root: invalid directory"
+    return ""
+
+
 def call_tool(name: str, arguments: JsonDict | None = None) -> JsonDict:
-    args = arguments or {}
+    # Keep the optional Python argument. Explicit JSON null is rejected at the wire boundary.
+    args = {} if arguments is None else arguments
+    if isinstance(args, dict):
+        args = args.copy()
     dispatch: dict[str, Callable[[JsonDict], JsonDict]] = {
         "ivyea_health": lambda _: service.health(),
         "ivyea_manifest": lambda _: service.manifest(),
         "ivyea_knowledge_search": lambda p: {
             "ok": True,
-            "results": knowledge.search(str(p.get("query") or ""), limit=_int(p.get("limit"), 5)),
+            "results": knowledge.search(p["query"], limit=p.get("limit", 5)),
         },
         "ivyea_knowledge_audit": lambda _: service.knowledge_audit(),
         "ivyea_retrieval_search": lambda p: {
             "ok": True,
             **retrieval.search(
-                str(p.get("query") or ""),
-                limit=_int(p.get("limit"), 8),
-                sources=p.get("sources") if isinstance(p.get("sources"), list) else None,
+                p["query"],
+                limit=p.get("limit", 8),
+                sources=p.get("sources"),
             ),
         },
-        "ivyea_skill_search": lambda p: service.skill_search(str(p.get("query") or ""), limit=_int(p.get("limit"), 8)),
+        "ivyea_skill_search": lambda p: service.skill_search(p["query"], limit=p.get("limit", 8)),
         "ivyea_system_doctor": lambda _: service.system_doctor(),
         "ivyea_task_list": lambda p: service.task_list(
-            limit=_int(p.get("limit"), 20),
+            limit=p.get("limit", 20),
             status=str(p.get("status") or ""),
         ),
-        "ivyea_task_detail": lambda p: service.task_detail(str(p.get("id") or "")),
-        "ivyea_task_resume": lambda p: _task_resume(str(p.get("id") or "")),
+        "ivyea_task_detail": lambda p: service.task_detail(p["id"]),
+        "ivyea_task_resume": lambda p: _task_resume(p["id"]),
         "ivyea_trace_list": lambda p: service.trace_list(
-            limit=_int(p.get("limit"), 50),
+            limit=p.get("limit", 50),
             session_id=str(p.get("session_id") or ""),
         ),
-        "ivyea_trace_stats": lambda p: service.trace_stats(limit=_int(p.get("limit"), 1000)),
+        "ivyea_trace_stats": lambda p: service.trace_stats(limit=p.get("limit", 1000)),
         "ivyea_workspace_search": service.workspace_search,
         "ivyea_workspace_inspect": service.workspace_inspect,
         "ivyea_code_plan": service.code_plan,
@@ -193,6 +227,9 @@ def call_tool(name: str, arguments: JsonDict | None = None) -> JsonDict:
     if not fn:
         return _tool_result({"ok": False, "error": f"unknown tool: {name}"}, is_error=True)
     try:
+        error = _argument_error(TOOL_DEFS[name]["inputSchema"], args)
+        if error:
+            return _tool_result({"ok": False, "error": f"Invalid arguments: {error}"}, is_error=True)
         data = fn(args)
     except Exception as exc:  # noqa: BLE001 - MCP tool calls must report errors as data.
         data = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -271,8 +308,10 @@ def handle_message(message: JsonDict) -> JsonDict | None:
     msg_id = message.get("id")
     method = message.get("method")
     params = message.get("params") if isinstance(message.get("params"), dict) else {}
-    if msg_id is None:
+    if "id" not in message:
         return None
+    if type(msg_id) not in (int, str):
+        return _error(None, -32600, "Expected integer or string request id")
     try:
         if method == "initialize":
             return _response(msg_id, {
@@ -289,7 +328,14 @@ def handle_message(message: JsonDict) -> JsonDict | None:
         if method == "tools/list":
             return _response(msg_id, {"tools": list_tools()})
         if method == "tools/call":
-            return _response(msg_id, call_tool(str(params.get("name") or ""), params.get("arguments") or {}))
+            name = params.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return _error(msg_id, -32602, "Expected tool name")
+            args = params.get("arguments", {})
+            if args is None:
+                return _response(msg_id, _tool_result(
+                    {"ok": False, "error": "Invalid arguments: expected object"}, is_error=True))
+            return _response(msg_id, call_tool(name, args))
         if method == "resources/list":
             return _response(msg_id, {"resources": list_resources()})
         if method == "resources/read":
@@ -325,8 +371,6 @@ def serve_stdio(stdin: TextIO | None = None, stdout: TextIO | None = None) -> in
 
 def _tool_result(data: JsonDict, *, is_error: bool = False) -> JsonDict:
     text = json.dumps(data, ensure_ascii=False, default=str)
-    if len(text) > 12_000:
-        text = text[:11_900] + "\n...truncated"
     return {
         "content": [{"type": "text", "text": text}],
         "structuredContent": data,
@@ -340,10 +384,3 @@ def _response(msg_id: Any, result: JsonDict) -> JsonDict:
 
 def _error(msg_id: Any, code: int, message: str) -> JsonDict:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
-
-
-def _int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default

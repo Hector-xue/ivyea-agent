@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .base import LLMError, LLMProvider
+from .base import LLMError, LLMProvider, tool_arguments
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MAX_OUTPUT_TOKENS = 8192
@@ -154,7 +154,7 @@ def _extract_response(data: dict[str, Any]) -> dict[str, Any]:
             tool_calls.append({
                 "id": f"gemini_call_{idx}",
                 "name": str(fc.get("name") or ""),
-                "arguments": fc.get("args") if isinstance(fc.get("args"), dict) else {},
+                "arguments": tool_arguments(fc.get("name"), fc.get("args", {})),
             })
     usage = data.get("usageMetadata") or {}
     return {
